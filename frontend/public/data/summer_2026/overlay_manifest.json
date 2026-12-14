@@ -1,0 +1,105 @@
+{
+  "season_key": "summer_2026",
+  "bounds_leaflet": [
+    [
+      18.384839002426766,
+      73.7309097210115
+    ],
+    [
+      18.62257199026743,
+      74.0197767188062
+    ]
+  ],
+  "overlay_dimensions": [
+    880,
+    1014
+  ],
+  "layers": {
+    "lst": {
+      "url": "/data/summer_2026/lst_overlay.png",
+      "label": "Land Surface Temperature (\u00b0C)",
+      "colormap": "inferno",
+      "vmin": 39.9,
+      "vmax": 55.4,
+      "unit": "\u00b0C"
+    },
+    "ndvi": {
+      "url": "/data/summer_2026/ndvi_overlay.png",
+      "label": "Vegetation Index (Sentinel-2 NDVI)",
+      "colormap": "YlGn",
+      "vmin": -0.1,
+      "vmax": 0.7,
+      "unit": "index"
+    },
+    "ndbi": {
+      "url": "/data/summer_2026/ndbi_overlay.png",
+      "label": "Built-Up Index (Sentinel-2 NDBI)",
+      "colormap": "RdYlBu_r",
+      "vmin": -0.35,
+      "vmax": 0.35,
+      "unit": "index"
+    },
+    "hotspots": {
+      "url": "/data/summer_2026/hotspots_overlay.png",
+      "label": "Thermal Hotspots (+1\u03c3) & Coolspots (-1\u03c3)",
+      "hotspot_threshold_c": 51.49,
+      "coolspot_threshold_c": 43.95
+    },
+    "ml_lst": {
+      "url": "/data/summer_2026/ml_lst_overlay.png",
+      "label": "ML Spatial LST Estimate (\u00b0C)",
+      "colormap": "inferno",
+      "vmin": 39.9,
+      "vmax": 55.4,
+      "unit": "\u00b0C"
+    },
+    "ml_residual": {
+      "url": "/data/summer_2026/ml_residual_overlay.png",
+      "label": "ML Residual (Predicted - Observed \u00b0C)",
+      "colormap": "coolwarm",
+      "vmin": -6.0,
+      "vmax": 6.0,
+      "unit": "\u00b0C"
+    }
+  },
+  "inspect_grid": {
+    "url": "/data/summer_2026/inspect_grid.bin",
+    "width": 520,
+    "height": 451,
+    "bounds_3857": [
+      8207687.325867826,
+      2082642.8362823355,
+      8239843.852969313,
+      2110549.881498616
+    ],
+    "bounds_leaflet": [
+      [
+        18.384839002426766,
+        73.7309097210115
+      ],
+      [
+        18.62257199026743,
+        74.0197767188062
+      ]
+    ],
+    "nodata": -32768,
+    "bands": [
+      {
+        "key": "lst_c",
+        "scale": 100.0
+      },
+      {
+        "key": "ndvi",
+        "scale": 1000.0
+      },
+      {
+        "key": "ndbi",
+        "scale": 1000.0
+      },
+      {
+        "key": "ml_lst_c",
+        "scale": 100.0
+      }
+    ]
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "default_season": "summer_2026",
+  "seasons": [
+    {
+      "season_key": "summer_2026",
+      "season_label": "Peak Summer (Apr 2026)",
+      "landsat_scene_id": "LC09_L2SP_147047_20260414_02_T1",
+      "landsat_datetime_utc": "2026-04-14T05:27:36.180174+00:00",
+      "sentinel2_scene_id": "S2C_MSIL2A_20260413T053021_R105_T43QCA_20260413T084816",
+      "sentinel2_datetime_utc": "2026-04-13T05:30:21.025000+00:00",
+      "mean_lst_c": 47.621,
+      "bounds_leaflet": [
+        [
+          18.384839002426766,
+          73.7309097210115
+        ],
+        [
+          18.62257199026743,
+          74.0197767188062
+        ]
+      ]
+    }
+  ]
+}
