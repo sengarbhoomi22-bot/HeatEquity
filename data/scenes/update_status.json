@@ -1,6 +1,6 @@
 {
-  "last_checked_utc": "2026-12-15T10:06:41.934214+00:00",
-  "last_checked_ist": "2026-12-15 15:36:41 IST",
+  "last_checked_utc": "2026-12-15T14:07:31.106941+00:00",
+  "last_checked_ist": "2026-12-15 19:37:31 IST",
   "last_updated_utc": "2026-12-15T08:25:35.097275+00:00",
   "last_updated_ist": "2026-12-15 13:55:35 IST",
   "last_result": "up_to_date",
@@ -9,7 +9,7 @@
   "active_scene_id": "LC09_L2SP_147047_20261210_02_T1",
   "in_expected_pass_window": false,
   "check_interval_hours": 24,
-  "next_scheduled_check_utc": "2026-12-16T10:06:41.934214+00:00",
-  "next_scheduled_check_ist": "2026-12-16 15:36:41 IST",
+  "next_scheduled_check_utc": "2026-12-16T14:07:31.106941+00:00",
+  "next_scheduled_check_ist": "2026-12-16 19:37:31 IST",
   "expected_next_pass_utc": "2026-12-18T05:28:02.270425+00:00"
 }

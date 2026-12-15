@@ -38,5 +38,15 @@
     "in_expected_pass_window": false,
     "next_scheduled_check_ist": "2026-12-16 15:36:41 IST",
     "error": null
+  },
+  {
+    "checked_utc": "2026-12-15T14:07:31.106941+00:00",
+    "checked_ist": "2026-12-15 19:37:31 IST",
+    "trigger": "manual",
+    "result": "up_to_date",
+    "scene_id": "LC09_L2SP_147047_20261210_02_T1",
+    "in_expected_pass_window": false,
+    "next_scheduled_check_ist": "2026-12-16 19:37:31 IST",
+    "error": null
   }
 ]

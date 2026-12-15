@@ -28,6 +28,7 @@ from pipeline.config import (
     SCENES_DIR,
     STAC_CHECK_INTERVAL_HOURS,
     UPDATE_LOG_PATH,
+    ensure_directories,
 )
 from pipeline.updater import check_and_update, get_latest_pointer, get_update_status
 
@@ -117,6 +118,8 @@ def _startup_check() -> None:
 async def lifespan(_app: FastAPI):
     global _app_loop, _processing_first_scene
     _app_loop = asyncio.get_running_loop()
+
+    ensure_directories()
 
     if not LATEST_POINTER_PATH.exists():
         _processing_first_scene = True
