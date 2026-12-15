@@ -3,20 +3,15 @@ import L from "leaflet";
 import { sampleInspectGrid } from "../utils/gridInspector.js";
 
 const BASEMAPS = {
-  positron: {
-    label: "Light Carto",
-    url: "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
-    attribution: "&copy; OpenStreetMap &copy; CARTO",
+  osm: {
+    label: "OpenStreetMap",
+    url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    attribution: "&copy; OpenStreetMap contributors",
   },
   satellite: {
-    label: "Satellite",
+    label: "Satellite (Esri)",
     url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
     attribution: "Tiles &copy; Esri",
-  },
-  osm: {
-    label: "OSM Streets",
-    url: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-    attribution: "&copy; OpenStreetMap contributors",
   },
 };
 
@@ -27,19 +22,20 @@ const COLORMAPS = {
     "linear-gradient(90deg, #ffffe5 0%, #d9f0a3 35%, #78c679 68%, #238443 90%, #004529 100%)",
   RdYlBu_r:
     "linear-gradient(90deg, #313695 0%, #74add1 25%, #ffffbf 50%, #f46d43 75%, #a50026 100%)",
-  coolwarm:
-    "linear-gradient(90deg, #3b4cc0 0%, #9bbcff 30%, #f7f7f7 50%, #f4987a 75%, #b40426 100%)",
 };
 
 function interpretPixel(sample) {
   if (!sample || sample.lst_c == null) return "Outside Pune / Cloud-masked";
-  if (sample.ndvi != null && sample.ndvi >= 0.38) return "Dense Vegetation / Urban Canopy";
-  if (sample.ndbi != null && sample.ndbi > 0.05) return "High-Density Built-Up / Impervious";
-  if (sample.ndvi != null && sample.ndvi < 0.0) return "Water Body / Wetland";
+  if (sample.ndvi != null && sample.ndvi >= 0.4) return "Dense Vegetation / Canopy";
+  if (sample.ndbi != null && sample.ndbi > 0.05) return "Built-Up / Impervious";
+  if (sample.ndvi != null && sample.ndvi < 0.0) return "Water / Moist Surface";
   return "Mixed Urban / Semi-Vegetated";
 }
 
 export default function PuneHeatMap({
+  sceneId,
+  metadata,
+  verification,
   overlayManifest,
   wardsGeoJson,
   boundaryGeoJson,
@@ -56,7 +52,7 @@ export default function PuneHeatMap({
   const pinMarkerRef = useRef(null);
 
   const [activeLayer, setActiveLayer] = useState("lst");
-  const [basemap, setBasemap] = useState("positron");
+  const [basemap, setBasemap] = useState("osm");
   const [opacity, setOpacity] = useState(0.82);
   const [showWards, setShowWards] = useState(true);
   const [hoverPixel, setHoverPixel] = useState(null);
@@ -67,7 +63,6 @@ export default function PuneHeatMap({
     return overlayManifest.layers[activeLayer] || overlayManifest.layers.lst;
   }, [overlayManifest, activeLayer]);
 
-  // Initialize Leaflet map once
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
     const map = L.map(mapContainerRef.current, {
@@ -75,9 +70,8 @@ export default function PuneHeatMap({
       zoom: 11,
       zoomControl: true,
     });
-
-    const tile = L.tileLayer(BASEMAPS.positron.url, {
-      attribution: BASEMAPS.positron.attribution,
+    const tile = L.tileLayer(BASEMAPS.osm.url, {
+      attribution: BASEMAPS.osm.attribution,
       maxZoom: 19,
     }).addTo(map);
     baseLayerRef.current = tile;
@@ -89,7 +83,6 @@ export default function PuneHeatMap({
     };
   }, []);
 
-  // Switch basemap
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -104,11 +97,9 @@ export default function PuneHeatMap({
     baseLayerRef.current.bringToBack();
   }, [basemap]);
 
-  // Update raster overlay when layer or manifest changes
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !overlayManifest || !layerConfig) return;
-
     if (imageLayerRef.current) {
       map.removeLayer(imageLayerRef.current);
     }
@@ -125,14 +116,12 @@ export default function PuneHeatMap({
     }
   }, [overlayManifest, layerConfig]);
 
-  // Update raster opacity without re-adding image
   useEffect(() => {
     if (imageLayerRef.current) {
       imageLayerRef.current.setOpacity(opacity);
     }
   }, [opacity]);
 
-  // Draw Pune outer boundary
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !boundaryGeoJson) return;
@@ -150,7 +139,6 @@ export default function PuneHeatMap({
     }).addTo(map);
   }, [boundaryGeoJson]);
 
-  // Draw 58 PMC wards
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -187,7 +175,6 @@ export default function PuneHeatMap({
     }).addTo(map);
   }, [wardsGeoJson, showWards, focusedWardNum, onSelectWard]);
 
-  // Zoom to focused ward when selected from table
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !wardsLayerRef.current || focusedWardNum == null) return;
@@ -198,30 +185,43 @@ export default function PuneHeatMap({
     });
   }, [focusedWardNum]);
 
-  // Mousemove & click pixel inspection
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !gridState) return;
+    if (!map) return;
 
     const handleMove = (e) => {
+      if (!gridState) return;
       const sample = sampleInspectGrid(gridState, e.latlng.lat, e.latlng.lng);
       setHoverPixel(sample);
     };
 
-    const handleClick = (e) => {
-      const sample = sampleInspectGrid(gridState, e.latlng.lat, e.latlng.lng);
-      if (sample && sample.lst_c != null) {
-        setPinnedPixel(sample);
-        if (pinMarkerRef.current) {
-          pinMarkerRef.current.setLatLng(e.latlng);
-        } else {
-          pinMarkerRef.current = L.circleMarker(e.latlng, {
-            radius: 6,
-            color: "#ffffff",
-            weight: 2,
-            fillColor: "#0f172a",
-            fillOpacity: 1,
-          }).addTo(map);
+    const handleClick = async (e) => {
+      if (!sceneId) return;
+      try {
+        const r = await fetch(
+          `/api/inspect?scene_id=${encodeURIComponent(sceneId)}&lat=${e.latlng.lat}&lon=${e.latlng.lng}`
+        );
+        if (!r.ok) return;
+        const exact = await r.json();
+        if (exact && exact.lst_c != null) {
+          setPinnedPixel({ ...exact, exact_30m: true });
+          if (pinMarkerRef.current) {
+            pinMarkerRef.current.setLatLng(e.latlng);
+          } else {
+            pinMarkerRef.current = L.circleMarker(e.latlng, {
+              radius: 6,
+              color: "#ffffff",
+              weight: 2,
+              fillColor: "#0f172a",
+              fillOpacity: 1,
+            }).addTo(map);
+          }
+        }
+      } catch {
+        // Fallback to grid sample if request interrupted
+        if (gridState) {
+          const sample = sampleInspectGrid(gridState, e.latlng.lat, e.latlng.lng);
+          if (sample && sample.lst_c != null) setPinnedPixel(sample);
         }
       }
     };
@@ -232,7 +232,7 @@ export default function PuneHeatMap({
       map.off("mousemove", handleMove);
       map.off("click", handleClick);
     };
-  }, [gridState]);
+  }, [gridState, sceneId]);
 
   const activeSample = hoverPixel?.lst_c != null ? hoverPixel : pinnedPixel;
   const availableLayers = overlayManifest?.layers ? Object.entries(overlayManifest.layers) : [];
@@ -240,6 +240,26 @@ export default function PuneHeatMap({
   return (
     <div className="map-pane">
       <div ref={mapContainerRef} style={{ width: "100%", height: "100%" }} />
+
+      {/* Always-visible scene date & verification badge on map */}
+      {metadata && (
+        <div className="map-date-badge">
+          <div style={{ fontWeight: 700, color: "var(--text)" }}>
+            {metadata.platform?.toUpperCase()} · {metadata.acquisition_datetime_ist}
+          </div>
+          <div className="mono" style={{ fontSize: 10.5, color: "var(--text-muted)", marginTop: 2 }}>
+            {metadata.scene_id} ·{" "}
+            <span
+              style={{
+                color: verification?.verdict === "MATCHES SOURCE" ? "#15803d" : "#b91c1c",
+                fontWeight: 700,
+              }}
+            >
+              {verification?.verdict || "UNVERIFIED"}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Layer & Basemap Controls */}
       <div className="map-controls-card">
@@ -251,8 +271,6 @@ export default function PuneHeatMap({
               ndvi: "NDVI (Veg)",
               ndbi: "NDBI (Built)",
               hotspots: "Hotspots ±1σ",
-              ml_lst: "ML Estimate",
-              ml_residual: "ML Residual",
             };
             return (
               <button
@@ -315,15 +333,11 @@ export default function PuneHeatMap({
             <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 6, fontSize: 11.5 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <span style={{ width: 14, height: 14, background: "#dc2626", borderRadius: 3, display: "inline-block" }} />
-                <span>
-                  Hotspot (≥ {layerConfig.hotspot_threshold_c}°C, Mean + 1σ)
-                </span>
+                <span>Hotspot (≥ {layerConfig.hotspot_threshold_c}°C, Mean + 1σ)</span>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <span style={{ width: 14, height: 14, background: "#0ea5e9", borderRadius: 3, display: "inline-block" }} />
-                <span>
-                  Coolspot (≤ {layerConfig.coolspot_threshold_c}°C, Mean − 1σ)
-                </span>
+                <span>Coolspot (≤ {layerConfig.coolspot_threshold_c}°C, Mean − 1σ)</span>
               </div>
             </div>
           ) : (
@@ -351,10 +365,10 @@ export default function PuneHeatMap({
         </div>
       )}
 
-      {/* Pixel Inspector */}
+      {/* Pixel Inspector: LST in °C + Raw DN + NDVI + NDBI */}
       <div className="inspector-card">
         <div className="controls-title" style={{ display: "flex", justifyContent: "space-between", marginBottom: 3 }}>
-          <span>Pixel Inspector</span>
+          <span>Pixel Inspector {activeSample?.exact_30m ? "(30m Exact)" : ""}</span>
           {pinnedPixel && (
             <button
               type="button"
@@ -391,19 +405,19 @@ export default function PuneHeatMap({
                 </div>
               </div>
               <div className="inspector-metric">
-                <div className="lbl">ML Estimate</div>
+                <div className="lbl">Raw DN (ST_B10)</div>
                 <div className="val">
-                  {activeSample.ml_lst_c != null ? `${activeSample.ml_lst_c.toFixed(2)} °C` : "—"}
+                  {activeSample.raw_dn != null ? Math.round(activeSample.raw_dn) : "—"}
                 </div>
               </div>
               <div className="inspector-metric">
-                <div className="lbl">S2 NDVI</div>
+                <div className="lbl">Landsat NDVI</div>
                 <div className="val" style={{ color: "#15803d" }}>
                   {activeSample.ndvi != null ? activeSample.ndvi.toFixed(3) : "—"}
                 </div>
               </div>
               <div className="inspector-metric">
-                <div className="lbl">S2 NDBI</div>
+                <div className="lbl">Landsat NDBI</div>
                 <div className="val" style={{ color: "#0369a1" }}>
                   {activeSample.ndbi != null ? activeSample.ndbi.toFixed(3) : "—"}
                 </div>
@@ -411,11 +425,12 @@ export default function PuneHeatMap({
             </div>
             <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 6 }}>
               {interpretPixel(activeSample)}
+              {activeSample.st_uncertainty_c != null ? ` · ST_QA ±${activeSample.st_uncertainty_c.toFixed(2)}°C` : ""}
             </div>
           </>
         ) : (
           <div style={{ fontSize: 11.5, color: "var(--text-subtle)", padding: "6px 0" }}>
-            Hover or click inside Pune boundary to inspect real satellite LST, NDVI, and NDBI values.
+            Hover or click inside Pune boundary to inspect real LST (°C), raw DN, NDVI, and NDBI.
           </div>
         )}
       </div>

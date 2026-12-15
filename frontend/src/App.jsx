@@ -1,107 +1,221 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PuneHeatMap from "./components/PuneHeatMap.jsx";
-import { DecileProfileChart, LstHistogramChart } from "./components/Charts.jsx";
+import { LstHistogramChart } from "./components/Charts.jsx";
 
-function formatIst(utcIso) {
-  if (!utcIso) return "—";
-  const d = new Date(utcIso);
-  return d.toLocaleString("en-IN", {
-    timeZone: "Asia/Kolkata",
-    year: "numeric",
-    month: "short",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }) + " IST";
-}
+const POLL_INTERVAL_MS = 10 * 60 * 1000; // 10 minutes
 
 export default function App() {
-  const [seasonsIndex, setSeasonsIndex] = useState(null);
-  const [selectedSeason, setSelectedSeason] = useState(null);
-  const [stats, setStats] = useState(null);
-  const [mlMetrics, setMlMetrics] = useState(null);
-  const [overlayManifest, setOverlayManifest] = useState(null);
+  const [scenesList, setScenesList] = useState([]);
+  const [latestSceneId, setLatestSceneId] = useState(null);
+  const [selectedSceneId, setSelectedSceneId] = useState(null);
+
+  const [bundle, setBundle] = useState(null);
+  const [updateStatus, setUpdateStatus] = useState(null);
   const [wardsGeoJson, setWardsGeoJson] = useState(null);
   const [boundaryGeoJson, setBoundaryGeoJson] = useState(null);
   const [gridState, setGridState] = useState(null);
 
-  const [activeTab, setActiveTab] = useState("overview");
+  const [activeTab, setActiveTab] = useState("provenance");
   const [wardSearch, setWardSearch] = useState("");
   const [focusedWardNum, setFocusedWardNum] = useState(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [checkNotice, setCheckNotice] = useState(null);
   const [error, setError] = useState(null);
 
-  // Load season index & Pune boundary
-  useEffect(() => {
-    Promise.all([
-      fetch("/data/seasons_index.json").then((r) => r.json()),
-      fetch("/data/pune_boundary.geojson").then((r) => r.json()),
-    ])
-      .then(([idx, boundary]) => {
-        setSeasonsIndex(idx);
-        setBoundaryGeoJson(boundary);
-        setSelectedSeason(idx.default_season);
-      })
-      .catch((err) => setError(`Failed to load processed dataset index: ${err.message}`));
+  const selectedSceneRef = useRef(selectedSceneId);
+  const latestSceneRef = useRef(latestSceneId);
+  selectedSceneRef.current = selectedSceneId;
+  latestSceneRef.current = latestSceneId;
+
+  const loadSceneBundle = useCallback(async (sceneId) => {
+    setError(null);
+    const [sceneRes, wardsRes] = await Promise.all([
+      fetch(`/api/scenes/${encodeURIComponent(sceneId)}`),
+      fetch(`/api/scenes/${encodeURIComponent(sceneId)}/wards`),
+    ]);
+    if (!sceneRes.ok) {
+      const msg = await sceneRes.text();
+      throw new Error(`Failed to load scene ${sceneId}: ${msg}`);
+    }
+    if (!wardsRes.ok) {
+      throw new Error(`Failed to load ward statistics for ${sceneId}`);
+    }
+    const sceneData = await sceneRes.json();
+    const wardsData = await wardsRes.json();
+    setBundle(sceneData);
+    setWardsGeoJson(wardsData);
+
+    const gridUrl = sceneData?.overlay_manifest?.inspect_grid?.url;
+    if (gridUrl) {
+      const gridResp = await fetch(gridUrl);
+      if (gridResp.ok) {
+        const buf = await gridResp.arrayBuffer();
+        setGridState({
+          meta: sceneData.overlay_manifest.inspect_grid,
+          buffer: new Float32Array(buf),
+        });
+      }
+    }
   }, []);
 
-  // Load active season data
-  useEffect(() => {
-    if (!selectedSeason) return;
-    setError(null);
-    Promise.all([
-      fetch(`/data/${selectedSeason}/heat_statistics.json`).then((r) => r.json()),
-      fetch(`/data/${selectedSeason}/ml_metrics.json`).then((r) => r.json()),
-      fetch(`/data/${selectedSeason}/overlay_manifest.json`).then((r) => r.json()),
-      fetch(`/data/${selectedSeason}/wards_stats.geojson`).then((r) => r.json()),
-    ])
-      .then(async ([st, ml, ov, wards]) => {
-        setStats(st);
-        setMlMetrics(ml);
-        setOverlayManifest(ov);
-        setWardsGeoJson(wards);
+  const refreshScenesIndex = useCallback(async () => {
+    const r = await fetch("/api/scenes");
+    if (!r.ok) throw new Error("Failed to fetch /api/scenes");
+    const data = await r.json();
+    setScenesList(data.scenes || []);
+    setLatestSceneId(data.latest_scene_id || null);
+    if (data.update_status) {
+      setUpdateStatus(data.update_status);
+    }
+    return data;
+  }, []);
 
-        if (ov?.inspect_grid?.url) {
-          const buf = await fetch(ov.inspect_grid.url).then((r) => r.arrayBuffer());
+  // Initial load: boundary + latest scene + scenes list
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [boundaryRes, latestRes, scenesData] = await Promise.all([
+          fetch("/api/boundary"),
+          fetch("/api/latest"),
+          refreshScenesIndex(),
+        ]);
+        if (!boundaryRes.ok) throw new Error("Failed to load Pune boundary");
+        if (!latestRes.ok) {
+          const detail = await latestRes.text();
+          throw new Error(`Backend /api/latest unavailable (${latestRes.status}): ${detail}`);
+        }
+        const boundaryData = await boundaryRes.json();
+        const latestData = await latestRes.json();
+        if (cancelled) return;
+
+        setBoundaryGeoJson(boundaryData);
+        setUpdateStatus(latestData.update_status || scenesData.update_status || null);
+        setLatestSceneId(latestData.scene_id);
+        setSelectedSceneId(latestData.scene_id);
+        setBundle(latestData);
+
+        const [wardsRes, gridRes] = await Promise.all([
+          fetch(latestData.urls.wards_geojson),
+          fetch(latestData.urls.inspect_grid),
+        ]);
+        if (wardsRes.ok) setWardsGeoJson(await wardsRes.json());
+        if (gridRes.ok && latestData.overlay_manifest?.inspect_grid) {
+          const buf = await gridRes.arrayBuffer();
           setGridState({
-            meta: ov.inspect_grid,
-            buffer: new Int16Array(buf),
+            meta: latestData.overlay_manifest.inspect_grid,
+            buffer: new Float32Array(buf),
           });
         }
-      })
-      .catch((err) => setError(`Failed to load season '${selectedSeason}': ${err.message}`));
-  }, [selectedSeason]);
+      } catch (err) {
+        if (!cancelled) setError(err.message);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshScenesIndex]);
+
+  // Poll /api/latest every 10 minutes and reload when scene ID changes
+  useEffect(() => {
+    const timer = setInterval(async () => {
+      try {
+        const r = await fetch("/api/latest");
+        if (!r.ok) return;
+        const latestData = await r.json();
+        if (latestData.update_status) {
+          setUpdateStatus(latestData.update_status);
+        }
+        if (latestData.scene_id && latestData.scene_id !== latestSceneRef.current) {
+          const wasViewingLatest = selectedSceneRef.current === latestSceneRef.current;
+          setLatestSceneId(latestData.scene_id);
+          await refreshScenesIndex();
+          if (wasViewingLatest) {
+            setSelectedSceneId(latestData.scene_id);
+            await loadSceneBundle(latestData.scene_id);
+          }
+        }
+      } catch {
+        // Keep current state; update_status reflects backend errors
+      }
+    }, POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [loadSceneBundle, refreshScenesIndex]);
+
+  const handleSelectScene = async (newSceneId) => {
+    setSelectedSceneId(newSceneId);
+    setFocusedWardNum(null);
+    try {
+      await loadSceneBundle(newSceneId);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    setCheckNotice(null);
+    try {
+      const r = await fetch("/api/check-update", { method: "POST" });
+      const res = await r.json();
+      if (res.update_status) {
+        setUpdateStatus(res.update_status);
+      }
+      if (res.status === "updated" && res.scene_id) {
+        setLatestSceneId(res.scene_id);
+        setSelectedSceneId(res.scene_id);
+        await refreshScenesIndex();
+        await loadSceneBundle(res.scene_id);
+        setCheckNotice(`Updated to newer verified scene: ${res.scene_id}`);
+      } else if (res.status === "up_to_date") {
+        await refreshScenesIndex();
+        setCheckNotice(`Already showing newest usable scene (${res.scene_id}).`);
+      } else if (res.status === "update_failed") {
+        setCheckNotice(`Update failed: ${res.error}`);
+      }
+    } catch (err) {
+      setUpdateStatus((prev) => ({
+        ...(prev || {}),
+        update_failed: true,
+        update_error: err.message,
+      }));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   const filteredWards = useMemo(() => {
-    const all = stats?.wards_summary?.all_wards || [];
+    const all = bundle?.stats?.wards_summary?.all_wards || [];
     const q = wardSearch.trim().toLowerCase();
     if (!q) return all;
     return all.filter(
       (w) => w.name.toLowerCase().includes(q) || String(w.wardnum).includes(q)
     );
-  }, [stats, wardSearch]);
+  }, [bundle, wardSearch]);
 
   if (error) {
     return (
-      <div style={{ padding: 32, maxWidth: 640, margin: "40px auto", background: "#fff", border: "1px solid #fecaca", borderRadius: 8 }}>
-        <h2 style={{ marginTop: 0, color: "#b91c1c" }}>HeatEquity Data Load Error</h2>
-        <p>{error}</p>
+      <div style={{ padding: 32, maxWidth: 680, margin: "40px auto", background: "#fff", border: "1px solid #fca5a5", borderRadius: 8 }}>
+        <h2 style={{ marginTop: 0, color: "#b91c1c" }}>HeatEquity Real-Data Error</h2>
+        <p style={{ color: "#0f172a" }}>{error}</p>
         <p style={{ fontSize: 13, color: "#475569" }}>
-          Ensure the Python geospatial pipeline has been executed: <code>python -m pipeline.run_all</code>
+          Ensure the FastAPI backend is running on port 8000 and has a verified Landsat scene.
         </p>
       </div>
     );
   }
 
-  if (!stats || !overlayManifest) {
+  if (!bundle) {
     return (
       <div style={{ padding: 48, textAlign: "center", color: "#475569" }}>
-        Loading Pune satellite Land Surface Temperature rasters...
+        Loading verified Landsat Land Surface Temperature scene for Pune...
       </div>
     );
   }
 
-  const acq = stats.acquisition;
+  const meta = bundle.metadata;
+  const stats = bundle.stats;
+  const ver = bundle.verification;
   const lstAll = stats.lst_all_pune_c;
   const lstLand = stats.lst_land_only_c;
   const cov = stats.coverage;
@@ -112,50 +226,64 @@ export default function App() {
         <div className="brand-block">
           <h1>
             HeatEquity · Pune Satellite Heat Map
-            <span className="brand-badge">Real Satellite LST</span>
+            <span className="brand-badge">Verified Landsat LST</span>
           </h1>
           <p>Closing the Gap Between Measured Surface Heat and Lived Heat in Pune (PMC)</p>
         </div>
 
         <div className="header-meta">
-          {seasonsIndex?.seasons?.length > 1 && (
-            <select
-              className="season-select"
-              value={selectedSeason}
-              onChange={(e) => setSelectedSeason(e.target.value)}
-            >
-              {seasonsIndex.seasons.map((s) => (
-                <option key={s.season_key} value={s.season_key}>
-                  {s.season_label}
-                </option>
-              ))}
-            </select>
-          )}
-          <div className="meta-pill">
-            <span>Satellite:</span>
-            <strong>{acq.landsat_platform?.toUpperCase()} C2 L2</strong>
-          </div>
-          <div className="meta-pill">
-            <span>Overpass:</span>
-            <strong>{formatIst(acq.landsat_datetime_utc)}</strong>
-          </div>
-          <div className="meta-pill">
-            <span>Resolution:</span>
-            <strong>30m (100m TIRS)</strong>
-          </div>
+          <select
+            className="season-select"
+            value={selectedSceneId || ""}
+            onChange={(e) => handleSelectScene(e.target.value)}
+            title="Select stored verified Landsat scene date"
+          >
+            {scenesList.map((s) => (
+              <option key={s.scene_id} value={s.scene_id}>
+                {s.acquisition_datetime_ist} · {s.platform.toUpperCase()}
+                {s.scene_id === latestSceneId ? " (Latest)" : ""}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            className="check-btn"
+            onClick={handleCheckUpdate}
+            disabled={checkingUpdate}
+          >
+            {checkingUpdate ? "Checking STAC..." : "Check for new scene"}
+          </button>
         </div>
       </header>
 
+      {updateStatus?.update_failed && (
+        <div className="update-error-strip">
+          <span>
+            <strong>Update failed:</strong> {updateStatus.update_error || "Could not verify or acquire newer scene."} Keeping previous verified scene ({latestSceneId}).
+          </span>
+        </div>
+      )}
+
+      {checkNotice && !updateStatus?.update_failed && (
+        <div className="caveat-strip" style={{ background: "#f0f9ff", borderColor: "#bae6fd", color: "#0c4a6e" }}>
+          <span>{checkNotice}</span>
+        </div>
+      )}
+
       <div className="caveat-strip">
-        <strong>Scientific Reliability Notice:</strong>
+        <strong>Scientific Note:</strong>
         <span>
-          Satellite Land Surface Temperature (LST) measures physical skin temperature of rooftops, asphalt, bare soil, and canopy—<strong>not</strong> 2m ambient air temperature or human-perceived heat index. Single daytime overpass snapshot ({formatIst(acq.landsat_datetime_utc)}).
+          Surface temperature at satellite pass time, not air or felt temperature. ({meta.acquisition_datetime_ist}, {meta.platform?.toUpperCase()}).
         </span>
       </div>
 
       <main className="workspace">
         <PuneHeatMap
-          overlayManifest={overlayManifest}
+          sceneId={bundle.scene_id}
+          metadata={meta}
+          verification={ver}
+          overlayManifest={bundle.overlay_manifest}
           wardsGeoJson={wardsGeoJson}
           boundaryGeoJson={boundaryGeoJson}
           gridState={gridState}
@@ -166,10 +294,9 @@ export default function App() {
         <aside className="sidebar">
           <nav className="tab-bar">
             {[
-              ["overview", "Overview & Stats"],
+              ["provenance", "Data Provenance"],
+              ["overview", "LST & Stats"],
               ["wards", `PMC Wards (${stats.wards_summary.total_wards})`],
-              ["correlations", "NDVI & NDBI"],
-              ["ml", "ML & Methodology"],
             ].map(([id, label]) => (
               <button
                 key={id}
@@ -183,6 +310,117 @@ export default function App() {
           </nav>
 
           <div className="sidebar-scroll">
+            {activeTab === "provenance" && (
+              <>
+                <div className="panel-card">
+                  <div className="panel-title">
+                    <span>Data Provenance</span>
+                    <span className={`verdict-pill ${ver?.verdict === "MATCHES SOURCE" ? "verdict-pass" : "verdict-fail"}`}>
+                      {ver?.verdict || "UNVERIFIED"}
+                    </span>
+                  </div>
+                  <table className="data-table">
+                    <tbody>
+                      <tr>
+                        <td><strong>Satellite</strong></td>
+                        <td className="mono">{meta.platform?.toUpperCase()} (WRS {meta.wrs_path}/{meta.wrs_row})</td>
+                      </tr>
+                      <tr>
+                        <td><strong>Scene ID</strong></td>
+                        <td className="mono" style={{ fontSize: 11 }}>{meta.scene_id}</td>
+                      </tr>
+                      <tr>
+                        <td><strong>Acquisition (IST)</strong></td>
+                        <td className="mono">{meta.acquisition_datetime_ist}</td>
+                      </tr>
+                      <tr>
+                        <td><strong>Band</strong></td>
+                        <td className="mono">{meta.band}</td>
+                      </tr>
+                      <tr>
+                        <td><strong>Formula</strong></td>
+                        <td className="mono" style={{ fontSize: 11 }}>{meta.formula}</td>
+                      </tr>
+                      <tr>
+                        <td><strong>Cloud-masked %</strong></td>
+                        <td className="mono">{meta.cloud_masked_pct}% (Valid in PMC: {meta.valid_pixel_pct}%)</td>
+                      </tr>
+                      <tr>
+                        <td><strong>Accuracy</strong></td>
+                        <td>
+                          {meta.accuracy_note}
+                          {meta.st_uncertainty_mean_c != null && (
+                            <span className="mono"> (Scene ST_QA mean: ±{meta.st_uncertainty_mean_c}°C)</span>
+                          )}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td><strong>Last Checked</strong></td>
+                        <td className="mono">{updateStatus?.last_checked_ist || "—"}</td>
+                      </tr>
+                      <tr>
+                        <td><strong>Next Expected Pass</strong></td>
+                        <td className="mono">{meta.next_expected_pass_ist} (~8 days after pass)</td>
+                      </tr>
+                      <tr>
+                        <td><strong>Raster SHA-256</strong></td>
+                        <td className="mono" style={{ fontSize: 10.5, wordBreak: "break-all" }}>{meta.sha256}</td>
+                      </tr>
+                      <tr>
+                        <td><strong>Verification Report</strong></td>
+                        <td>
+                          <a
+                            href={bundle.urls.verification_report}
+                            target="_blank"
+                            rel="noreferrer"
+                            style={{ color: "var(--accent)", fontWeight: 600 }}
+                          >
+                            View verification_report.json ({ver?.verdict || "N/A"})
+                          </a>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                {ver && (
+                  <div className="panel-card">
+                    <div className="panel-title">
+                      <span>Independent Verification Summary</span>
+                      <span className="mono" style={{ fontSize: 11, color: "var(--text-subtle)" }}>
+                        Max diff: {Math.max(ver.max_point_difference_c, ver.max_summary_difference_c).toFixed(5)} °C
+                      </span>
+                    </div>
+                    <p className="panel-sub">
+                      Independently re-downloaded raw USGS COG from Planetary Computer STAC and verified 10 Pune landmarks + city mean/min/max within &lt; 0.1 °C.
+                    </p>
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Point</th>
+                          <th>Raw DN</th>
+                          <th>Source °C</th>
+                          <th>App °C</th>
+                          <th>Diff</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {ver.points.map((pt) => (
+                          <tr key={pt.name}>
+                            <td>{pt.name}</td>
+                            <td className="mono">{pt.raw_dn}</td>
+                            <td className="mono">{pt.recomputed_c != null ? pt.recomputed_c.toFixed(2) : "MASKED"}</td>
+                            <td className="mono">{pt.app_value_c != null ? pt.app_value_c.toFixed(2) : "MASKED"}</td>
+                            <td className="mono">{pt.difference_c.toFixed(4)}°</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
+            )}
+
             {activeTab === "overview" && (
               <>
                 <div className="kpi-grid">
@@ -192,7 +430,7 @@ export default function App() {
                       {lstAll.mean.toFixed(2)} °C
                     </div>
                     <div className="kpi-sub">
-                      Land-only mean: <strong className="mono">{lstLand.mean.toFixed(2)} °C</strong> (±{lstLand.std.toFixed(2)}°C)
+                      Land-only: <strong className="mono">{lstLand.mean.toFixed(2)} °C</strong> (±{lstLand.std.toFixed(2)}°C)
                     </div>
                   </div>
                   <div className="kpi-card">
@@ -205,14 +443,14 @@ export default function App() {
                     </div>
                   </div>
                   <div className="kpi-card">
-                    <div className="kpi-label">Valid Pixel Coverage</div>
+                    <div className="kpi-label">Valid PMC Coverage</div>
                     <div className="kpi-value">{cov.valid_pixel_pct}%</div>
                     <div className="kpi-sub">
                       {cov.valid_pixels.toLocaleString()} px · Cloud-masked: {cov.cloud_masked_pct}%
                     </div>
                   </div>
                   <div className="kpi-card">
-                    <div className="kpi-label">Thermal Hotspots (+1σ)</div>
+                    <div className="kpi-label">Hotspots (+1σ)</div>
                     <div className="kpi-value">{stats.thermal_zones.hotspot_area_km2} km²</div>
                     <div className="kpi-sub">
                       ≥ {stats.thermal_zones.hotspot_threshold_c}°C ({stats.thermal_zones.hotspot_pct_of_land}% of land)
@@ -222,13 +460,13 @@ export default function App() {
 
                 <div className="panel-card">
                   <div className="panel-title">
-                    <span>LST Distribution (Pune Land Pixels)</span>
+                    <span>LST Distribution (This Raster)</span>
                     <span className="mono" style={{ fontSize: 11, color: "var(--text-subtle)" }}>
-                      n = {lstLand.count.toLocaleString()}
+                      n = {lstAll.count.toLocaleString()}
                     </span>
                   </div>
                   <LstHistogramChart
-                    histogram={stats.profiles.lst_histogram}
+                    histogram={stats.lst_histogram}
                     meanC={lstLand.mean}
                     hotspotC={stats.thermal_zones.hotspot_threshold_c}
                     coolspotC={stats.thermal_zones.coolspot_threshold_c}
@@ -236,11 +474,11 @@ export default function App() {
                 </div>
 
                 <div className="panel-card">
-                  <div className="panel-title">Land-Cover Thermal Contrast</div>
+                  <div className="panel-title">Land-Cover Thermal Contrast (Same Scene SR)</div>
                   <table className="data-table">
                     <thead>
                       <tr>
-                        <th>Surface Class (Sentinel-2)</th>
+                        <th>Surface Class</th>
                         <th>Share</th>
                         <th>Mean LST</th>
                       </tr>
@@ -248,45 +486,38 @@ export default function App() {
                     <tbody>
                       <tr>
                         <td>Dense Vegetation (NDVI ≥ 0.40)</td>
-                        <td className="mono">{stats.indicators.ndvi_classes.dense_veg_gte_0_4_pct}%</td>
+                        <td className="mono">{stats.land_cover_contrast.dense_veg_ndvi_gte_0_4_pct}%</td>
                         <td className="mono tag-cool">
-                          {stats.indicators.ndvi_classes.mean_lst_dense_veg_c ?? "—"} °C
+                          {stats.land_cover_contrast.mean_lst_dense_veg_c ?? "—"} °C
                         </td>
                       </tr>
                       <tr>
-                        <td>Sparse Veg / Built-Up (NDVI &lt; 0.20)</td>
-                        <td className="mono">{stats.indicators.ndvi_classes.sparse_or_builtup_lt_0_2_pct}%</td>
+                        <td>Sparse / Built-Up (NDVI &lt; 0.20)</td>
+                        <td className="mono">{stats.land_cover_contrast.sparse_builtup_ndvi_lt_0_2_pct}%</td>
                         <td className="mono tag-hot">
-                          {stats.indicators.ndvi_classes.mean_lst_sparse_builtup_c ?? "—"} °C
+                          {stats.land_cover_contrast.mean_lst_sparse_builtup_c ?? "—"} °C
                         </td>
                       </tr>
                       <tr>
-                        <td>Built-Up Impervious (NDBI &gt; 0)</td>
-                        <td className="mono">{stats.indicators.ndbi_classes.builtup_positive_ndbi_gt_0_pct}%</td>
+                        <td>Built-Up (NDBI &gt; 0)</td>
+                        <td className="mono">{stats.land_cover_contrast.builtup_ndbi_gt_0_pct}%</td>
                         <td className="mono tag-hot">
-                          {stats.indicators.ndbi_classes.mean_lst_builtup_c ?? "—"} °C
+                          {stats.land_cover_contrast.mean_lst_builtup_c ?? "—"} °C
                         </td>
                       </tr>
                       <tr>
                         <td>Non-Built-Up (NDBI ≤ 0)</td>
                         <td className="mono">
-                          {(100 - stats.indicators.ndbi_classes.builtup_positive_ndbi_gt_0_pct).toFixed(2)}%
+                          {(100 - stats.land_cover_contrast.builtup_ndbi_gt_0_pct).toFixed(2)}%
                         </td>
                         <td className="mono tag-cool">
-                          {stats.indicators.ndbi_classes.mean_lst_non_builtup_c ?? "—"} °C
+                          {stats.land_cover_contrast.mean_lst_non_builtup_c ?? "—"} °C
                         </td>
                       </tr>
                     </tbody>
                   </table>
-                </div>
-
-                <div className="panel-card">
-                  <div className="panel-title">Acquisition Provenance</div>
-                  <div style={{ fontSize: 12, lineHeight: 1.6, color: "var(--text-muted)" }}>
-                    <div><strong>Source:</strong> {acq.data_provider}</div>
-                    <div><strong>Landsat Scene:</strong> <span className="mono">{acq.landsat_scene_id}</span> (WRS {acq.landsat_wrs}, Cloud {acq.landsat_cloud_cover_scene_pct}%)</div>
-                    <div><strong>Sentinel-2 Scene:</strong> <span className="mono">{acq.sentinel2_scene_id}</span> (MGRS {acq.sentinel2_mgrs_tile}, Cloud {acq.sentinel2_cloud_cover_scene_pct?.toFixed(4)}%)</div>
-                    <div><strong>Boundary:</strong> PMC 2022 Wards ({cov.pune_area_km2} km², {cov.crs})</div>
+                  <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 8 }}>
+                    Pearson correlations: r(LST, NDVI) = <strong className="mono">{stats.correlations.lst_vs_ndvi.pearson_r}</strong> · r(LST, NDBI) = <strong className="mono">{stats.correlations.lst_vs_ndbi.pearson_r}</strong>
                   </div>
                 </div>
               </>
@@ -295,17 +526,17 @@ export default function App() {
             {activeTab === "wards" && (
               <div className="panel-card">
                 <div className="panel-title">
-                  <span>PMC Ward Heat Equity Ranking</span>
+                  <span>PMC Ward Heat Ranking</span>
                   <span style={{ fontSize: 11, color: "var(--text-subtle)" }}>Click row to zoom</span>
                 </div>
                 <input
                   type="text"
                   className="search-input"
-                  placeholder="Search Pune ward or locality (e.g., Kharadi, Kothrud, Hadapsar)..."
+                  placeholder="Search Pune ward or locality..."
                   value={wardSearch}
                   onChange={(e) => setWardSearch(e.target.value)}
                 />
-                <div style={{ maxHeight: 520, overflowY: "auto" }}>
+                <div style={{ maxHeight: 540, overflowY: "auto" }}>
                   <table className="data-table">
                     <thead>
                       <tr>
@@ -341,180 +572,6 @@ export default function App() {
                   </table>
                 </div>
               </div>
-            )}
-
-            {activeTab === "correlations" && (
-              <>
-                <div className="panel-card">
-                  <div className="panel-title">
-                    <span>Vegetation Cooling Effect (LST vs. S2 NDVI)</span>
-                    <span className="mono" style={{ fontSize: 11.5, color: "#15803d" }}>
-                      r = {stats.correlations.lst_vs_s2_ndvi.pearson_r}
-                    </span>
-                  </div>
-                  <p className="panel-sub">
-                    Across {stats.correlations.lst_vs_s2_ndvi.n.toLocaleString()} valid land pixels, Spearman ρ ={" "}
-                    <strong className="mono">{stats.correlations.lst_vs_s2_ndvi.spearman_rho}</strong>.
-                    Higher canopy density lowers daytime radiative skin temperature.
-                  </p>
-                  <DecileProfileChart
-                    data={stats.profiles.lst_by_ndvi_decile}
-                    xLabel="Sentinel-2 NDVI Decile Mean"
-                    color="#15803d"
-                  />
-                </div>
-
-                <div className="panel-card">
-                  <div className="panel-title">
-                    <span>Built-Up Warming Effect (LST vs. S2 NDBI)</span>
-                    <span className="mono" style={{ fontSize: 11.5, color: "#dc2626" }}>
-                      r = {stats.correlations.lst_vs_s2_ndbi.pearson_r}
-                    </span>
-                  </div>
-                  <p className="panel-sub">
-                    Spearman ρ = <strong className="mono">{stats.correlations.lst_vs_s2_ndbi.spearman_rho}</strong>.
-                    Higher built-up / bare impervious index corresponds to elevated surface temperatures.
-                  </p>
-                  <DecileProfileChart
-                    data={stats.profiles.lst_by_ndbi_decile}
-                    xLabel="Sentinel-2 NDBI Decile Mean"
-                    color="#dc2626"
-                  />
-                </div>
-
-                <div className="panel-card">
-                  <div className="panel-title">Cross-Sensor Index Summary</div>
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Index</th>
-                        <th>Mean</th>
-                        <th>Min / Max</th>
-                        <th>r vs LST</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr>
-                        <td>Sentinel-2 NDVI</td>
-                        <td className="mono">{stats.indicators.sentinel2_ndvi.mean.toFixed(3)}</td>
-                        <td className="mono">
-                          {stats.indicators.sentinel2_ndvi.min.toFixed(2)} / {stats.indicators.sentinel2_ndvi.max.toFixed(2)}
-                        </td>
-                        <td className="mono">{stats.correlations.lst_vs_s2_ndvi.pearson_r}</td>
-                      </tr>
-                      <tr>
-                        <td>Sentinel-2 NDBI</td>
-                        <td className="mono">{stats.indicators.sentinel2_ndbi.mean.toFixed(3)}</td>
-                        <td className="mono">
-                          {stats.indicators.sentinel2_ndbi.min.toFixed(2)} / {stats.indicators.sentinel2_ndbi.max.toFixed(2)}
-                        </td>
-                        <td className="mono">{stats.correlations.lst_vs_s2_ndbi.pearson_r}</td>
-                      </tr>
-                      <tr>
-                        <td>Landsat 9 NDVI</td>
-                        <td className="mono">{stats.indicators.landsat_ndvi.mean.toFixed(3)}</td>
-                        <td className="mono">
-                          {stats.indicators.landsat_ndvi.min.toFixed(2)} / {stats.indicators.landsat_ndvi.max.toFixed(2)}
-                        </td>
-                        <td className="mono">{stats.correlations.lst_vs_landsat_ndvi.pearson_r}</td>
-                      </tr>
-                      <tr>
-                        <td>Landsat 9 NDBI</td>
-                        <td className="mono">{stats.indicators.landsat_ndbi.mean.toFixed(3)}</td>
-                        <td className="mono">
-                          {stats.indicators.landsat_ndbi.min.toFixed(2)} / {stats.indicators.landsat_ndbi.max.toFixed(2)}
-                        </td>
-                        <td className="mono">{stats.correlations.lst_vs_landsat_ndbi.pearson_r}</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </>
-            )}
-
-            {activeTab === "ml" && (
-              <>
-                {mlMetrics && (
-                  <div className="panel-card">
-                    <div className="panel-title">
-                      <span>Spatial ML Model (Anti-Leakage Block CV)</span>
-                      <span className="mono" style={{ fontSize: 11, color: "var(--accent)" }}>
-                        Best: {mlMetrics.best_model}
-                      </span>
-                    </div>
-                    <p className="panel-sub">{mlMetrics.validation_strategy}</p>
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          <th>Model</th>
-                          <th>CV MAE</th>
-                          <th>CV RMSE</th>
-                          <th>CV R²</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {Object.entries(mlMetrics.model_comparison).map(([mName, m]) => (
-                          <tr key={mName} style={{ fontWeight: mName === mlMetrics.best_model ? 700 : 400 }}>
-                            <td>{mName}</td>
-                            <td className="mono">{m.spatial_cv_mae_c.toFixed(2)} °C</td>
-                            <td className="mono">{m.spatial_cv_rmse_c.toFixed(2)} °C</td>
-                            <td className="mono">{m.spatial_cv_r2.toFixed(3)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-
-                    <div style={{ marginTop: 12 }}>
-                      <div className="controls-title">Top Spectral Feature Importances</div>
-                      {mlMetrics.feature_importance.slice(0, 6).map((f) => (
-                        <div key={f.feature} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4, fontSize: 11.5 }}>
-                          <span className="mono" style={{ width: 95 }}>{f.feature}</span>
-                          <div style={{ flex: 1, height: 8, background: "#e2e8f0", borderRadius: 4, overflow: "hidden" }}>
-                            <div
-                              style={{
-                                width: `${Math.min(100, f.importance * 220)}%`,
-                                height: "100%",
-                                background: "var(--accent)",
-                              }}
-                            />
-                          </div>
-                          <span className="mono" style={{ width: 42, textAlign: "right" }}>
-                            {(f.importance * 100).toFixed(1)}%
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div className="panel-card">
-                  <div className="panel-title">Processing Methodology</div>
-                  <ul className="limitation-list">
-                    <li>
-                      <strong>Thermal Conversion:</strong> USGS Landsat C2 L2 <code>ST_B10</code> scaled via{" "}
-                      <code>DN × 0.00341802 + 149.0 − 273.15</code> to degrees Celsius.
-                    </li>
-                    <li>
-                      <strong>Quality Masking:</strong> Landsat <code>QA_PIXEL</code> bits 0–5 (Fill, Dilated Cloud, Cirrus, Cloud, Shadow, Snow) and Sentinel-2 <code>SCL</code> classes &#123;0,1,3,8,9,10,11&#125; masked prior to clipping.
-                    </li>
-                    <li>
-                      <strong>Spatial Alignment:</strong> All layers projected to <code>EPSG:32643</code> (UTM Zone 43N, 30m) and exported to <code>EPSG:3857</code> for sub-pixel Leaflet overlay alignment.
-                    </li>
-                  </ul>
-                </div>
-
-                <div className="panel-card">
-                  <div className="panel-title">Scientific Limitations</div>
-                  <ul className="limitation-list">
-                    {stats.scientific_limitations.map((lim, i) => (
-                      <li key={i}>{lim}</li>
-                    ))}
-                    {mlMetrics?.limitations?.map((lim, i) => (
-                      <li key={`ml-${i}`}>{lim}</li>
-                    ))}
-                  </ul>
-                </div>
-              </>
             )}
           </div>
         </aside>

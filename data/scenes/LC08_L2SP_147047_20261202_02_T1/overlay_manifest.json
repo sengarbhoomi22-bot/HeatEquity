@@ -1,0 +1,74 @@
+{
+  "scene_id": "LC08_L2SP_147047_20261202_02_T1",
+  "bounds_leaflet": [
+    [
+      18.383623892664048,
+      73.72990551565792
+    ],
+    [
+      18.623792688710026,
+      74.01991740944807
+    ]
+  ],
+  "layers": {
+    "lst": {
+      "url": "/api/scenes/LC08_L2SP_147047_20261202_02_T1/overlays/lst_overlay.png",
+      "label": "Land Surface Temperature (\u00b0C)",
+      "colormap": "inferno",
+      "vmin": 26.4,
+      "vmax": 36.4,
+      "unit": "\u00b0C"
+    },
+    "ndvi": {
+      "url": "/api/scenes/LC08_L2SP_147047_20261202_02_T1/overlays/ndvi_overlay.png",
+      "label": "Vegetation Index (Landsat NDVI)",
+      "colormap": "YlGn",
+      "vmin": -0.1,
+      "vmax": 0.75,
+      "unit": "index"
+    },
+    "ndbi": {
+      "url": "/api/scenes/LC08_L2SP_147047_20261202_02_T1/overlays/ndbi_overlay.png",
+      "label": "Built-Up Index (Landsat NDBI)",
+      "colormap": "RdYlBu_r",
+      "vmin": -0.35,
+      "vmax": 0.35,
+      "unit": "index"
+    },
+    "hotspots": {
+      "url": "/api/scenes/LC08_L2SP_147047_20261202_02_T1/overlays/hotspots_overlay.png",
+      "label": "Thermal Hotspots (+1\u03c3) & Coolspots (-1\u03c3)",
+      "hotspot_threshold_c": 33.6,
+      "coolspot_threshold_c": 28.79
+    }
+  },
+  "inspect_grid": {
+    "url": "/api/scenes/LC08_L2SP_147047_20261202_02_T1/overlays/inspect_grid.bin",
+    "dtype": "float32",
+    "width": 520,
+    "height": 454,
+    "bounds_3857": [
+      8207575.538239213,
+      2082500.2960337382,
+      8239859.514579926,
+      2110693.27733717
+    ],
+    "bounds_leaflet": [
+      [
+        18.383623892664048,
+        73.72990551565792
+      ],
+      [
+        18.623792688710026,
+        74.01991740944807
+      ]
+    ],
+    "bands": [
+      "lst_c",
+      "raw_dn",
+      "ndvi",
+      "ndbi",
+      "st_uncertainty_c"
+    ]
+  }
+}

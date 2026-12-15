@@ -6,18 +6,19 @@ HeatEquity is an AI-powered urban heat resilience project that combines satellit
 
 ---
 
-## Satellite-Based Urban Heat Mapping Feature (`heatmap` branch)
+## Verified Self-Updating Satellite LST Pipeline (`heatmap` branch)
 
-This module builds a reproducible, real-observation **Land Surface Temperature (LST)**, **NDVI**, **NDBI**, and **PMC Ward Heat Equity** mapping system for Pune, Maharashtra, India, backed by official **USGS Landsat 9 Collection 2 Level-2** thermal imagery (`ST_B10`) and **Copernicus Sentinel-2C Level-2A** optical/SWIR data.
+HeatEquity acquires real **USGS Landsat 8 / Landsat 9 Collection 2 Level-2** thermal imagery (`lwir11 / ST_B10`) from Microsoft Planetary Computer STAC (anonymous, no API key required), masks clouds/shadows/cirrus via `QA_PIXEL`, clips to the official **Pune Municipal Corporation (PMC)** 58-ward boundary, independently verifies accuracy with `verify_lst.py`, and automatically updates when newer usable scenes are published.
 
-### Key Measured Results (Pune Municipal Corporation · 14 April 2026, 10:57 IST)
-- **Area & Coverage:** `506.93 km²` across `58` PMC electoral wards (`563,255` pixels at `30 m` resolution, `EPSG:32643`), `100.0%` valid cloud-free coverage.
-- **Land Surface Temperature (°C):** Mean **47.62 °C** (Land-only: **47.72 °C ± 3.77 °C**), Min **29.81 °C**, Max **60.70 °C**.
-- **Thermal Hotspots ($\ge 51.49\,^\circ\text{C}$, Mean + $1\sigma$):** `88.61 km²` (`17.61%` of Pune land area).
-- **Vegetation Cooling:** Dense vegetation ($\text{NDVI} \ge 0.40$) averages **42.88 °C** vs. **49.09 °C** in sparse/built-up zones ($\text{NDVI} < 0.20$) — a **6.21 °C** surface cooling differential ($r = -0.482$ with S2 NDVI; $r = +0.640$ with S2 NDBI).
-- **Spatially Validated ML Model:** 5-fold Spatial Block CV (`2.49 km` blocks, zero coordinate leakage) achieves **MAE = 1.56 °C**, **RMSE = 1.98 °C**, **$R^2 = 0.722$** using XGBoost on Sentinel-2 spectral and `3×3` neighborhood features.
+### Current Latest Scene (Verified)
+- **Scene ID:** `LC09_L2SP_147047_20261210_02_T1` (`landsat-9`, WRS `147/047`)
+- **Acquisition:** `2026-12-10 10:58:02 IST` (`2026-12-10T05:28:02+00:00`)
+- **PMC Coverage:** `98.49%` valid unmasked pixels inside PMC (`1.51%` QA_PIXEL cloud/cirrus masked, `506.93 km²`, `30 m` native grid)
+- **LST Summary (All PMC):** Mean `33.52 °C`, Min `24.56 °C`, Max `43.95 °C`
+- **Formula:** `Kelvin = DN * 0.00341802 + 149.0; Celsius = Kelvin - 273.15; DN 0 = NoData`
+- **Independent Verification (`verify_lst.py`):** `MATCHES SOURCE` (10 fixed Pune landmarks + overall PMC mean/min/max all `< 0.0001 °C` difference vs. raw USGS COG)
 
-> **Scientific Note:** Satellite LST measures physical surface/skin temperature (rooftops, roads, soil, canopy), **not** 2m ambient air temperature or human-perceived heat index. See [docs/TECHNICAL_REPORT.md](docs/TECHNICAL_REPORT.md) for full methodology and limitations.
+> **Scientific Note:** Surface temperature at satellite pass time, not air or felt temperature.
 
 ---
 
@@ -26,24 +27,19 @@ This module builds a reproducible, real-observation **Land Surface Temperature (
 ```text
 HeatEquity/
 ├── pipeline/
-│   ├── config.py            # Paths, CRS (EPSG:32643), USGS scaling constants
-│   ├── acquire.py           # Planetary Computer STAC + DataMeet PMC boundaries
-│   ├── gee_acquire.py       # Optional Google Earth Engine acquisition adapter
-│   ├── preprocess.py        # QA_PIXEL & SCL cloud masking, LST (°C), clipping
-│   ├── indicators.py        # LST/NDVI/NDBI stats, correlations, 58-ward metrics, plots
-│   ├── ml_model.py          # Spatial Block CV (Ridge, RF, XGBoost) & model artifact
-│   ├── raster_export.py     # EPSG:3857 Leaflet PNG overlays & binary inspection grid
-│   └── run_all.py           # End-to-end pipeline orchestrator
+│   ├── config.py            # STAC settings, PMC thresholds, USGS scaling constants
+│   ├── scene_pipeline.py    # Native-grid COG windowing, QA_PIXEL masking, LST/NDVI/NDBI, overlays
+│   ├── updater.py           # Atomic staging + verify_lst.py gate + latest.json pointer
+│   └── gee_acquire.py       # Optional Google Earth Engine acquisition adapter
 ├── backend/
-│   └── app.py               # Optional FastAPI server for live 30m GeoTIFF pixel queries
-├── frontend/                # React + Vite + Leaflet interactive research dashboard
+│   └── app.py               # FastAPI + 12h APScheduler + /api/latest, /api/scenes, /api/inspect, /api/check-update
+├── frontend/                # React + Vite + Leaflet + OpenStreetMap dashboard (10-min polling)
+├── verify_lst.py            # Independent source verification script -> verification_report.json
 ├── tests/
-│   └── test_pipeline.py     # Automated raster, statistics, ML, and API verification
-├── docs/
-│   └── TECHNICAL_REPORT.md  # Full scientific methodology, results, and limitations
-├── data/                    # Boundaries, cached raw crops, and processed EPSG:32643 GeoTIFFs
-├── outputs/                 # JSON stats, ML metrics, and diagnostic figures
-├── models/                  # Saved joblib ML model artifact
+│   └── test_pipeline.py     # Automated raster, SHA-256, verification, and FastAPI tests
+├── data/
+│   ├── boundaries/          # PMC dissolved boundary + 58 electoral wards GeoJSON
+│   └── scenes/<scene_id>/   # Processed rasters, metadata.json (with SHA-256), stats, overlays, verification_report.json
 └── requirements.txt
 ```
 
@@ -51,39 +47,36 @@ HeatEquity/
 
 ## Running Locally
 
-### 1. Python Environment & Geospatial Pipeline
+### 1. Python Environment & Initial Scene Fetch
 ```powershell
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
 
-# Run complete acquisition, preprocessing, indicators, ML, and web export
-python -m pipeline.run_all --seasons summer_2026
+# Fetch, process, and independently verify the newest usable Landsat 8/9 scene
+python -m pipeline.updater
 ```
 
-*(To also process the December 2026 winter scene independently: `python -m pipeline.run_all --seasons summer_2026 winter_2026`)*
-
-### 2. Optional Google Earth Engine (GEE) Acquisition
-The default pipeline uses Microsoft Planetary Computer STAC (official USGS/Copernicus COGs, no account needed). To use `pipeline/gee_acquire.py` instead:
+### 2. Independent Verification
 ```powershell
-earthengine authenticate
-set GEE_PROJECT=your-gcp-project-id
-python -m pipeline.gee_acquire
+python verify_lst.py --write-root-report
+# Or verify against a running FastAPI server:
+python verify_lst.py --api-url http://127.0.0.1:8000 --write-root-report
 ```
 
-### 3. Run Verification Tests
+### 3. Run Backend & Frontend
 ```powershell
-.venv\Scripts\pytest.exe -v
-```
+# Terminal 1: FastAPI backend with 12-hour APScheduler auto-update (port 8000)
+.venv\Scripts\uvicorn.exe backend.app:app --port 8000
 
-### 4. Start Frontend Dashboard (and Optional API)
-```powershell
-# Optional FastAPI backend (port 8000)
-.venv\Scripts\uvicorn.exe backend.app:app --reload --port 8000
-
-# Frontend React + Vite + Leaflet dashboard (port 5173)
+# Terminal 2: React + Vite + Leaflet frontend (port 5173, proxies /api -> 8000)
 cd frontend
 npm install
 npm run dev
 ```
-Open `http://localhost:5173` in your browser.
+Open `http://localhost:5173`.
+
+### 4. Automated Tests
+```powershell
+.venv\Scripts\pytest.exe -v
+```

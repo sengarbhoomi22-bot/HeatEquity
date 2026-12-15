@@ -11,7 +11,7 @@ export function latLonTo3857(lat, lon) {
 
 export function sampleInspectGrid(gridState, lat, lon) {
   if (!gridState || !gridState.buffer || !gridState.meta) return null;
-  const { width, height, bounds_3857, nodata, bands } = gridState.meta;
+  const { width, height, bounds_3857, bands } = gridState.meta;
   const [x0, y0, x1, y1] = bounds_3857;
   const [x, y] = latLonTo3857(lat, lon);
 
@@ -30,9 +30,9 @@ export function sampleInspectGrid(gridState, lat, lon) {
   const data = gridState.buffer;
   const result = { lat, lon };
 
-  bands.forEach((b, idx) => {
-    const raw = data[idx * stride + offset];
-    result[b.key] = raw === nodata ? null : raw / b.scale;
+  bands.forEach((key, idx) => {
+    const val = data[idx * stride + offset];
+    result[key] = Number.isFinite(val) ? val : null;
   });
   return result;
 }

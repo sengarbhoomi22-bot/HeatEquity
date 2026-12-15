@@ -1,0 +1,142 @@
+{
+  "scene_id": "LC08_L2SP_147047_20261202_02_T1",
+  "verdict": "MATCHES SOURCE",
+  "tolerance_c": 0.1,
+  "verified_at_utc": "2026-12-15T08:32:19.587053+00:00",
+  "source_stac_item": "https://planetarycomputer.microsoft.com/api/stac/v1/collections/landsat-c2-l2/items/LC08_L2SP_147047_20261202_02_T1",
+  "api_verified": false,
+  "max_point_difference_c": 0.0,
+  "max_summary_difference_c": 3e-05,
+  "summary_comparison": {
+    "mean": {
+      "recomputed_c": 31.133,
+      "app_value_c": 31.133,
+      "difference_c": 2e-05,
+      "passed": true
+    },
+    "min": {
+      "recomputed_c": 21.6046,
+      "app_value_c": 21.6046,
+      "difference_c": 3e-05,
+      "passed": true
+    },
+    "max": {
+      "recomputed_c": 41.4257,
+      "app_value_c": 41.4257,
+      "difference_c": 2e-05,
+      "passed": true
+    }
+  },
+  "points": [
+    {
+      "name": "Kothrud",
+      "lat": 18.5074,
+      "lon": 73.8077,
+      "raw_dn": 44909,
+      "app_dn": 44909,
+      "recomputed_c": 29.3499,
+      "app_value_c": 29.3499,
+      "difference_c": 0.0,
+      "passed": true
+    },
+    {
+      "name": "Shivajinagar",
+      "lat": 18.5308,
+      "lon": 73.8475,
+      "raw_dn": 44652,
+      "app_dn": 44652,
+      "recomputed_c": 28.4714,
+      "app_value_c": 28.4714,
+      "difference_c": 0.0,
+      "passed": true
+    },
+    {
+      "name": "Hadapsar",
+      "lat": 18.5089,
+      "lon": 73.9259,
+      "raw_dn": 44614,
+      "app_dn": 44614,
+      "recomputed_c": 28.3415,
+      "app_value_c": 28.3415,
+      "difference_c": 0.0,
+      "passed": true
+    },
+    {
+      "name": "Viman Nagar",
+      "lat": 18.5679,
+      "lon": 73.9143,
+      "raw_dn": 45284,
+      "app_dn": 45284,
+      "recomputed_c": 30.6316,
+      "app_value_c": 30.6316,
+      "difference_c": 0.0,
+      "passed": true
+    },
+    {
+      "name": "Saras Baug Park",
+      "lat": 18.5011,
+      "lon": 73.8528,
+      "raw_dn": 44535,
+      "app_dn": 44535,
+      "recomputed_c": 28.0715,
+      "app_value_c": 28.0715,
+      "difference_c": 0.0,
+      "passed": true
+    },
+    {
+      "name": "Mula-Mutha River Bank",
+      "lat": 18.5446,
+      "lon": 73.8834,
+      "raw_dn": 45213,
+      "app_dn": 45213,
+      "recomputed_c": 30.3889,
+      "app_value_c": 30.3889,
+      "difference_c": 0.0,
+      "passed": true
+    },
+    {
+      "name": "Lohegaon",
+      "lat": 18.5822,
+      "lon": 73.9197,
+      "raw_dn": 47434,
+      "app_dn": 47434,
+      "recomputed_c": 37.9804,
+      "app_value_c": 37.9804,
+      "difference_c": 0.0,
+      "passed": true
+    },
+    {
+      "name": "Aundh / SPPU",
+      "lat": 18.5529,
+      "lon": 73.8256,
+      "raw_dn": 44252,
+      "app_dn": 44252,
+      "recomputed_c": 27.1042,
+      "app_value_c": 27.1042,
+      "difference_c": 0.0,
+      "passed": true
+    },
+    {
+      "name": "Katraj",
+      "lat": 18.4529,
+      "lon": 73.8553,
+      "raw_dn": 45541,
+      "app_dn": 45541,
+      "recomputed_c": 31.51,
+      "app_value_c": 31.51,
+      "difference_c": 0.0,
+      "passed": true
+    },
+    {
+      "name": "Kharadi",
+      "lat": 18.5515,
+      "lon": 73.9472,
+      "raw_dn": 46389,
+      "app_dn": 46389,
+      "recomputed_c": 34.4085,
+      "app_value_c": 34.4085,
+      "difference_c": 0.0,
+      "passed": true
+    }
+  ]
+}

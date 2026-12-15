@@ -6,9 +6,10 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 
-# Geospatial raw downloads (large GeoTIFFs can be regenerated; processed web assets & metrics kept or documented)
-data/raw/**/*.tif
-data/raw/**/*.TIF
+# Geospatial staging/temporary downloads
+data/raw/
+data/scenes/.staging_*
+data/scenes/.backup_*
 *.tmp
 
 # Node / Frontend

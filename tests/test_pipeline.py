@@ -1,7 +1,8 @@
-"""Automated verification suite for HeatEquity satellite rasters, indicators, ML, and API."""
+"""Automated verification suite for HeatEquity live Landsat LST pipeline and API."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -9,136 +10,102 @@ import geopandas as gpd
 import numpy as np
 import pytest
 import rasterio
+from fastapi.testclient import TestClient
 
-from backend.app import app, get_ml_metrics, get_seasons, get_stats, health, inspect_pixel
-from pipeline.config import FRONTEND_DATA_DIR, OUTPUTS_DIR, PROCESSED_DIR, PUNE_BOUNDARY_PATH, TARGET_CRS
-from pipeline.preprocess import NODATA_F32
+from backend.app import app
+from pipeline.config import (
+    LATEST_POINTER_PATH,
+    NODATA_F32,
+    PUNE_BOUNDARY_PATH,
+    SCENES_DIR,
+)
 
-SEASON = "summer_2026"
+
+def _get_latest_scene_dir() -> Path:
+    assert LATEST_POINTER_PATH.exists(), "latest.json missing"
+    latest = json.loads(LATEST_POINTER_PATH.read_text(encoding="utf-8"))
+    sdir = SCENES_DIR / latest["scene_id"]
+    assert sdir.exists(), f"Scene dir missing: {sdir}"
+    return sdir
 
 
 def test_pune_boundary_valid():
-    assert PUNE_BOUNDARY_PATH.exists(), "Pune boundary GeoJSON missing"
+    assert PUNE_BOUNDARY_PATH.exists()
     gdf = gpd.read_file(PUNE_BOUNDARY_PATH)
     assert len(gdf) == 1
     assert gdf.crs.to_string() == "EPSG:4326"
     assert gdf.geometry.is_valid.all()
 
 
-def test_processed_rasters_georeferenced_and_aligned():
-    proc_dir = PROCESSED_DIR / SEASON
-    files = [
-        proc_dir / "lst_celsius.tif",
-        proc_dir / "landsat_indices.tif",
-        proc_dir / "sentinel2_indices.tif",
-        proc_dir / "masks.tif",
-        proc_dir / "ml_predicted_lst_c.tif",
-    ]
-    for path in files:
-        assert path.exists(), f"Missing processed raster: {path}"
+def test_latest_scene_metadata_and_sha256():
+    sdir = _get_latest_scene_dir()
+    meta = json.loads((sdir / "metadata.json").read_text(encoding="utf-8"))
+    for key in (
+        "scene_id",
+        "platform",
+        "acquisition_datetime_utc",
+        "acquisition_datetime_ist",
+        "source_url",
+        "formula",
+        "cloud_masked_pct",
+        "valid_pixel_pct",
+        "processing_timestamp_utc",
+        "sha256",
+    ):
+        assert key in meta and meta[key] is not None
 
-    ref_meta = None
-    for path in files:
-        with rasterio.open(path) as src:
-            assert src.crs.to_string() == TARGET_CRS
-            assert src.res == pytest.approx((30.0, 30.0), abs=1e-6)
-            meta = (src.height, src.width, tuple(src.transform)[:6])
-            if ref_meta is None:
-                ref_meta = meta
-            else:
-                assert meta == ref_meta, f"Grid mismatch in {path.name}"
+    assert meta["valid_pixel_pct"] >= 80.0
+    h = hashlib.sha256((sdir / "lst_celsius.tif").read_bytes()).hexdigest()
+    assert h == meta["sha256"]
 
 
-def test_lst_values_in_celsius_and_no_invalid_values():
-    proc_dir = PROCESSED_DIR / SEASON
-    with rasterio.open(proc_dir / "lst_celsius.tif") as src:
-        lst = src.read(1)
-    with rasterio.open(proc_dir / "masks.tif") as src:
-        pune_mask = src.read(1) == 1
-        ls_valid = src.read(2) == 1
+def test_lst_raster_celsius_and_formula_consistency():
+    sdir = _get_latest_scene_dir()
+    with rasterio.open(sdir / "lst_celsius.tif") as src_lst, rasterio.open(
+        sdir / "raw_dn.tif"
+    ) as src_dn, rasterio.open(sdir / "masks.tif") as src_m:
+        lst = src_lst.read(1)
+        dn = src_dn.read(1)
+        valid = src_m.read(2) == 1
 
-    valid = pune_mask & ls_valid
     assert valid.sum() > 100000
-    valid_vals = lst[valid]
-    assert np.all(np.isfinite(valid_vals))
-    # Confirm values are in Celsius (not Kelvin ~300+ or uint16 DN ~45000)
-    assert float(valid_vals.min()) >= 5.0
-    assert float(valid_vals.max()) <= 70.0
-    assert 15.0 <= float(valid_vals.mean()) <= 60.0
-    # Outside mask must be nodata
+    assert np.all(dn[valid] > 0)
+    recomputed = (dn[valid].astype(np.float64) * 0.00341802 + 149.0) - 273.15
+    max_diff = float(np.max(np.abs(lst[valid].astype(np.float64) - recomputed)))
+    assert max_diff < 1e-4
     assert np.all(lst[~valid] == NODATA_F32)
 
 
-def test_ndvi_ndbi_ranges():
-    proc_dir = PROCESSED_DIR / SEASON
-    with rasterio.open(proc_dir / "sentinel2_indices.tif") as src:
-        ndvi = src.read(1)
-        ndbi = src.read(2)
-        ndwi = src.read(3)
-
-    for arr, name in ((ndvi, "NDVI"), (ndbi, "NDBI"), (ndwi, "NDWI")):
-        valid = arr != NODATA_F32
-        assert valid.sum() > 100000, f"Too few valid pixels for {name}"
-        vals = arr[valid]
-        assert np.all(np.isfinite(vals))
-        assert float(vals.min()) >= -1.0
-        assert float(vals.max()) <= 1.0
+def test_verification_report_matches_source():
+    sdir = _get_latest_scene_dir()
+    ver_path = sdir / "verification_report.json"
+    assert ver_path.exists()
+    ver = json.loads(ver_path.read_text(encoding="utf-8"))
+    assert ver["verdict"] == "MATCHES SOURCE"
+    assert ver["max_point_difference_c"] < 0.1
+    assert ver["max_summary_difference_c"] < 0.1
+    assert len(ver["points"]) == 10
 
 
-def test_statistics_match_processed_raster():
-    proc_dir = PROCESSED_DIR / SEASON
-    stats = json.loads((OUTPUTS_DIR / f"heat_statistics_{SEASON}.json").read_text(encoding="utf-8"))
+def test_api_endpoints_and_inspect():
+    client = TestClient(app)
+    r_health = client.get("/api/health")
+    assert r_health.status_code == 200
 
-    with rasterio.open(proc_dir / "lst_celsius.tif") as src:
-        lst = src.read(1)
-    with rasterio.open(proc_dir / "masks.tif") as src:
-        pune_mask = src.read(1) == 1
-        ls_valid = src.read(2) == 1
+    r_latest = client.get("/api/latest")
+    assert r_latest.status_code == 200
+    latest = r_latest.json()
+    scene_id = latest["scene_id"]
+    assert latest["verification"]["verdict"] == "MATCHES SOURCE"
 
-    vals = lst[pune_mask & ls_valid]
-    assert stats["lst_all_pune_c"]["count"] == int(vals.size)
-    assert stats["lst_all_pune_c"]["mean"] == pytest.approx(float(np.mean(vals)), abs=0.01)
-    assert stats["lst_all_pune_c"]["min"] == pytest.approx(float(np.min(vals)), abs=0.01)
-    assert stats["lst_all_pune_c"]["max"] == pytest.approx(float(np.max(vals)), abs=0.01)
+    r_scenes = client.get("/api/scenes")
+    assert r_scenes.status_code == 200
+    assert any(s["scene_id"] == scene_id for s in r_scenes.json()["scenes"])
 
-
-def test_frontend_overlays_and_binary_grid():
-    fe_dir = FRONTEND_DATA_DIR / SEASON
-    manifest = json.loads((fe_dir / "overlay_manifest.json").read_text(encoding="utf-8"))
-    for layer_key in ("lst", "ndvi", "ndbi", "hotspots", "ml_lst", "ml_residual"):
-        assert layer_key in manifest["layers"]
-        png_name = Path(manifest["layers"][layer_key]["url"]).name
-        assert (fe_dir / png_name).exists()
-
-    grid_meta = manifest["inspect_grid"]
-    bin_bytes = (fe_dir / "inspect_grid.bin").read_bytes()
-    expected_bytes = len(grid_meta["bands"]) * grid_meta["height"] * grid_meta["width"] * 2
-    assert len(bin_bytes) == expected_bytes
-
-
-def test_ml_metrics_integrity():
-    ml_metrics = json.loads((OUTPUTS_DIR / f"ml_metrics_{SEASON}.json").read_text(encoding="utf-8"))
-    best = ml_metrics["best_model"]
-    assert best in ml_metrics["model_comparison"]
-    cv = ml_metrics["model_comparison"][best]
-    assert 0.0 < cv["spatial_cv_mae_c"] < 15.0
-    assert 0.0 < cv["spatial_cv_rmse_c"] < 20.0
-    assert Path(ml_metrics["model_artifact_path"]).exists()
-
-
-def test_fastapi_endpoints():
-    route_paths = {r.path for r in app.routes}
-    for expected in ("/api/health", "/api/seasons", "/api/stats/{season}", "/api/ml/{season}", "/api/inspect"):
-        assert expected in route_paths
-
-    assert health()["crs"] == TARGET_CRS
-    seasons_res = get_seasons()
-    assert seasons_res["default_season"] == SEASON
-    assert get_stats(SEASON)["season_key"] == SEASON
-    assert get_ml_metrics(SEASON)["best_model"] == "xgboost"
-
-    body = inspect_pixel(season=SEASON, lat=18.5204, lon=73.8567)
-    assert body["lst_c"] is not None
-    assert 10.0 <= body["lst_c"] <= 65.0
-    assert body["ndvi"] is not None
-    assert -1.0 <= body["ndvi"] <= 1.0
+    r_inspect = client.get("/api/inspect", params={"scene_id": scene_id, "lat": 18.5308, "lon": 73.8475})
+    assert r_inspect.status_code == 200
+    px = r_inspect.json()
+    assert px["lst_c"] is not None
+    assert px["raw_dn"] is not None and px["raw_dn"] > 0
+    assert px["ndvi"] is not None
+    assert px["ndbi"] is not None

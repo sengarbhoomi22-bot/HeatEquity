@@ -1,0 +1,33 @@
+{
+  "scene_id": "LC09_L2SP_147047_20261210_02_T1",
+  "platform": "landsat-9",
+  "collection": "landsat-c2-l2",
+  "wrs_path": "147",
+  "wrs_row": "047",
+  "acquisition_datetime_utc": "2026-12-10T05:28:02.270425+00:00",
+  "acquisition_datetime_ist": "2026-12-10 10:58:02 IST",
+  "next_expected_pass_utc": "2026-12-18T05:28:02.270425+00:00",
+  "next_expected_pass_ist": "2026-12-18 10:58:02 IST",
+  "source_url": "https://planetarycomputer.microsoft.com/api/stac/v1/collections/landsat-c2-l2/items/LC09_L2SP_147047_20261210_02_T1",
+  "band": "lwir11 (ST_B10)",
+  "formula": "Kelvin = DN * 0.00341802 + 149.0; Celsius = Kelvin - 273.15; DN 0 = NoData",
+  "accuracy_note": "\u00b12 \u00b0C typical USGS Collection 2 Level-2 single-channel LST uncertainty",
+  "st_uncertainty_mean_c": 3.471,
+  "cloud_cover_scene_pct": 0.01,
+  "cloud_masked_pct": 1.51,
+  "valid_pixel_pct": 98.49,
+  "processing_timestamp_utc": "2026-12-15T08:27:45.435777+00:00",
+  "sha256": "c244fe032fdf58685941f08ac3a9beeadc62ae8bb3e0a2109ba7e7015fabf660",
+  "raster_file": "lst_celsius.tif",
+  "crs": "EPSG:32643",
+  "bounds_leaflet": [
+    [
+      18.383623892664048,
+      73.72990551565792
+    ],
+    [
+      18.623792688710026,
+      74.01991740944807
+    ]
+  ]
+}
