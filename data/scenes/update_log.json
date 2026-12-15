@@ -1,0 +1,22 @@
+[
+  {
+    "checked_utc": "2026-12-15T09:38:38.087269+00:00",
+    "checked_ist": "2026-12-15 15:08:38 IST",
+    "trigger": "startup",
+    "result": "up_to_date",
+    "scene_id": "LC09_L2SP_147047_20261210_02_T1",
+    "in_expected_pass_window": false,
+    "next_scheduled_check_ist": "2026-12-16 15:08:38 IST",
+    "error": null
+  },
+  {
+    "checked_utc": "2026-12-15T09:38:45.459571+00:00",
+    "checked_ist": "2026-12-15 15:08:45 IST",
+    "trigger": "manual",
+    "result": "up_to_date",
+    "scene_id": "LC09_L2SP_147047_20261210_02_T1",
+    "in_expected_pass_window": false,
+    "next_scheduled_check_ist": "2026-12-16 15:08:45 IST",
+    "error": null
+  }
+]

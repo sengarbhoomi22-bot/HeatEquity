@@ -12,6 +12,13 @@ PUNE_BOUNDARY_PATH = BOUNDARIES_DIR / "pune_boundary.geojson"
 PUNE_WARDS_PATH = BOUNDARIES_DIR / "pune_wards.geojson"
 LATEST_POINTER_PATH = SCENES_DIR / "latest.json"
 UPDATE_STATUS_PATH = SCENES_DIR / "update_status.json"
+UPDATE_LOG_PATH = SCENES_DIR / "update_log.json"
+
+# Auto-update scheduler intervals (hours / days)
+STAC_CHECK_INTERVAL_HOURS = 24
+EXPECTED_PASS_OFFSET_DAYS = 8
+EXPECTED_PASS_CHECK_INTERVAL_HOURS = 3
+UPDATE_LOG_MAX_ENTRIES = 100
 
 STAC_URL = "https://planetarycomputer.microsoft.com/api/stac/v1"
 STAC_COLLECTION = "landsat-c2-l2"

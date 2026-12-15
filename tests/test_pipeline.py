@@ -12,13 +12,20 @@ import pytest
 import rasterio
 from fastapi.testclient import TestClient
 
+from datetime import datetime, timedelta, timezone
+
 from backend.app import app
 from pipeline.config import (
+    EXPECTED_PASS_CHECK_INTERVAL_HOURS,
+    EXPECTED_PASS_OFFSET_DAYS,
     LATEST_POINTER_PATH,
     NODATA_F32,
     PUNE_BOUNDARY_PATH,
     SCENES_DIR,
+    STAC_CHECK_INTERVAL_HOURS,
+    UPDATE_LOG_PATH,
 )
+from pipeline.updater import compute_schedule_window
 
 
 def _get_latest_scene_dir() -> Path:
@@ -109,3 +116,29 @@ def test_api_endpoints_and_inspect():
     assert px["raw_dn"] is not None and px["raw_dn"] > 0
     assert px["ndvi"] is not None
     assert px["ndbi"] is not None
+
+    route_paths = {r.path for r in app.routes}
+    assert "/api/events" in route_paths
+    assert "/api/check-update" in route_paths
+
+
+def test_expected_pass_window_scheduler_logic():
+    acq = datetime(2026, 12, 10, 5, 28, 2, tzinfo=timezone.utc)
+    # Before +8 days -> 24h interval
+    before = compute_schedule_window(acq.isoformat(), now_utc=acq + timedelta(days=5))
+    assert before["in_expected_pass_window"] is False
+    assert before["check_interval_hours"] == STAC_CHECK_INTERVAL_HOURS
+
+    # At or after +8 days -> 3h interval
+    inside = compute_schedule_window(
+        acq.isoformat(), now_utc=acq + timedelta(days=EXPECTED_PASS_OFFSET_DAYS, hours=1)
+    )
+    assert inside["in_expected_pass_window"] is True
+    assert inside["check_interval_hours"] == EXPECTED_PASS_CHECK_INTERVAL_HOURS
+
+
+def test_update_log_exists_and_bounded():
+    if UPDATE_LOG_PATH.exists():
+        entries = json.loads(UPDATE_LOG_PATH.read_text(encoding="utf-8"))
+        assert isinstance(entries, list)
+        assert len(entries) <= 100

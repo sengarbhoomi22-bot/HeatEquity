@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import PuneHeatMap from "./components/PuneHeatMap.jsx";
 import { LstHistogramChart } from "./components/Charts.jsx";
 
-const POLL_INTERVAL_MS = 10 * 60 * 1000; // 10 minutes
+const FALLBACK_POLL_MS = 15 * 60 * 1000; // 15-minute light fallback
 
 export default function App() {
   const [scenesList, setScenesList] = useState([]);
@@ -19,6 +19,7 @@ export default function App() {
   const [wardSearch, setWardSearch] = useState("");
   const [focusedWardNum, setFocusedWardNum] = useState(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [newSceneBanner, setNewSceneBanner] = useState(null);
   const [checkNotice, setCheckNotice] = useState(null);
   const [error, setError] = useState(null);
 
@@ -70,6 +71,31 @@ export default function App() {
     return data;
   }, []);
 
+  const syncLatestFallback = useCallback(async () => {
+    try {
+      const r = await fetch("/api/latest");
+      if (!r.ok) return;
+      const latestData = await r.json();
+      if (latestData.update_status) {
+        setUpdateStatus(latestData.update_status);
+      }
+      if (latestData.scene_id && latestData.scene_id !== latestSceneRef.current) {
+        const wasViewingLatest = selectedSceneRef.current === latestSceneRef.current;
+        setLatestSceneId(latestData.scene_id);
+        await refreshScenesIndex();
+        if (wasViewingLatest) {
+          setSelectedSceneId(latestData.scene_id);
+          await loadSceneBundle(latestData.scene_id);
+        }
+        setNewSceneBanner(
+          `New satellite scene loaded: ${latestData.metadata?.acquisition_datetime_ist || latestData.scene_id}`
+        );
+      }
+    } catch {
+      // Keep current state; update_status surfaces backend failures
+    }
+  }, [loadSceneBundle, refreshScenesIndex]);
+
   // Initial load: boundary + latest scene + scenes list
   useEffect(() => {
     let cancelled = false;
@@ -116,31 +142,47 @@ export default function App() {
     };
   }, [refreshScenesIndex]);
 
-  // Poll /api/latest every 10 minutes and reload when scene ID changes
+  // Real-time Server-Sent Events subscription (/api/events)
   useEffect(() => {
-    const timer = setInterval(async () => {
+    const es = new EventSource("/api/events");
+    es.onmessage = async (event) => {
       try {
-        const r = await fetch("/api/latest");
-        if (!r.ok) return;
-        const latestData = await r.json();
-        if (latestData.update_status) {
-          setUpdateStatus(latestData.update_status);
-        }
-        if (latestData.scene_id && latestData.scene_id !== latestSceneRef.current) {
-          const wasViewingLatest = selectedSceneRef.current === latestSceneRef.current;
-          setLatestSceneId(latestData.scene_id);
-          await refreshScenesIndex();
-          if (wasViewingLatest) {
-            setSelectedSceneId(latestData.scene_id);
-            await loadSceneBundle(latestData.scene_id);
-          }
-        }
+        const payload = JSON.parse(event.data);
+        if (!payload?.scene_id) return;
+        setLatestSceneId(payload.scene_id);
+        setSelectedSceneId(payload.scene_id);
+        await refreshScenesIndex();
+        await loadSceneBundle(payload.scene_id);
+        setCheckNotice(null);
+        setNewSceneBanner(
+          `New satellite scene loaded: ${payload.acquired_ist || payload.scene_id}`
+        );
       } catch {
-        // Keep current state; update_status reflects backend errors
+        // Ignore malformed heartbeat or non-JSON frames
       }
-    }, POLL_INTERVAL_MS);
-    return () => clearInterval(timer);
+    };
+    return () => {
+      es.close();
+    };
   }, [loadSceneBundle, refreshScenesIndex]);
+
+  // Light fallback: re-fetch /api/latest every 15 minutes and on browser tab focus
+  useEffect(() => {
+    const timer = setInterval(syncLatestFallback, FALLBACK_POLL_MS);
+    const onFocus = () => syncLatestFallback();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        syncLatestFallback();
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [syncLatestFallback]);
 
   const handleSelectScene = async (newSceneId) => {
     setSelectedSceneId(newSceneId);
@@ -166,12 +208,14 @@ export default function App() {
         setSelectedSceneId(res.scene_id);
         await refreshScenesIndex();
         await loadSceneBundle(res.scene_id);
-        setCheckNotice(`Updated to newer verified scene: ${res.scene_id}`);
+        setNewSceneBanner(
+          `New satellite scene loaded: ${res.acquired_ist || res.scene_id}`
+        );
       } else if (res.status === "up_to_date") {
         await refreshScenesIndex();
         setCheckNotice(`Already showing newest usable scene (${res.scene_id}).`);
       } else if (res.status === "update_failed") {
-        setCheckNotice(`Update failed: ${res.error}`);
+        setCheckNotice(null);
       }
     } catch (err) {
       setUpdateStatus((prev) => ({
@@ -262,6 +306,35 @@ export default function App() {
           <span>
             <strong>Update failed:</strong> {updateStatus.update_error || "Could not verify or acquire newer scene."} Keeping previous verified scene ({latestSceneId}).
           </span>
+        </div>
+      )}
+
+      {newSceneBanner && (
+        <div
+          className="caveat-strip"
+          style={{
+            background: "#dcfce7",
+            borderColor: "#86efac",
+            color: "#166534",
+            justifyContent: "space-between",
+          }}
+        >
+          <span>
+            <strong>{newSceneBanner}</strong>
+          </span>
+          <button
+            type="button"
+            onClick={() => setNewSceneBanner(null)}
+            style={{
+              border: "none",
+              background: "transparent",
+              color: "#166534",
+              fontWeight: 700,
+              cursor: "pointer",
+            }}
+          >
+            Dismiss
+          </button>
         </div>
       )}
 
@@ -359,8 +432,21 @@ export default function App() {
                         <td className="mono">{updateStatus?.last_checked_ist || "—"}</td>
                       </tr>
                       <tr>
-                        <td><strong>Next Expected Pass</strong></td>
-                        <td className="mono">{meta.next_expected_pass_ist} (~8 days after pass)</td>
+                        <td><strong>Next Scheduled Check</strong></td>
+                        <td className="mono">
+                          {updateStatus?.next_scheduled_check_ist || "—"}
+                          {updateStatus?.check_interval_hours != null && (
+                            <span style={{ color: "var(--text-subtle)", fontSize: 10.5 }}>
+                              {" "}
+                              (every {updateStatus.check_interval_hours}h
+                              {updateStatus.in_expected_pass_window ? " · expected-pass window" : ""})
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td><strong>Expected Next Pass</strong></td>
+                        <td className="mono">{meta.next_expected_pass_ist} (~8 days after latest)</td>
                       </tr>
                       <tr>
                         <td><strong>Raster SHA-256</strong></td>

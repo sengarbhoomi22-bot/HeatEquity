@@ -66,10 +66,10 @@ python verify_lst.py --api-url http://127.0.0.1:8000 --write-root-report
 
 ### 3. Run Backend & Frontend
 ```powershell
-# Terminal 1: FastAPI backend with 12-hour APScheduler auto-update (port 8000)
+# Terminal 1: FastAPI backend (checks STAC once at startup, every 24h normally, every 3h after +8d expected-pass window)
 .venv\Scripts\uvicorn.exe backend.app:app --port 8000
 
-# Terminal 2: React + Vite + Leaflet frontend (port 5173, proxies /api -> 8000)
+# Terminal 2: React + Vite + Leaflet frontend (SSE push via /api/events + 15-min/tab-focus fallback)
 cd frontend
 npm install
 npm run dev

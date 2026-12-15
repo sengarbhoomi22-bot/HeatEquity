@@ -1,26 +1,32 @@
-"""FastAPI backend with 12-hour APScheduler auto-update and verified scene APIs."""
+"""FastAPI backend with 24h/3h adaptive APScheduler, SSE push (/api/events), and verified scene APIs."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import rasterio
 from apscheduler.schedulers.background import BackgroundScheduler
-from fastapi import FastAPI, HTTPException, Query
+from apscheduler.triggers.date import DateTrigger
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pyproj import Transformer
 
 from pipeline.config import (
+    EXPECTED_PASS_CHECK_INTERVAL_HOURS,
     LATEST_POINTER_PATH,
     NODATA_F32,
     PUNE_BOUNDARY_PATH,
     SCENES_DIR,
+    STAC_CHECK_INTERVAL_HOURS,
+    UPDATE_LOG_PATH,
 )
 from pipeline.updater import check_and_update, get_latest_pointer, get_update_status
 
@@ -35,39 +41,87 @@ ALLOWED_OVERLAY_FILES = {
 }
 
 _scheduler = BackgroundScheduler(timezone="UTC")
+_sse_subscribers: set[asyncio.Queue[str]] = set()
+_sse_lock = threading.Lock()
+_app_loop: asyncio.AbstractEventLoop | None = None
+
+
+def broadcast_scene_event(payload: dict[str, Any]) -> None:
+    """Push {scene_id, acquired_ist} SSE message to all connected browser clients."""
+    msg = f"data: {json.dumps(payload)}\n\n"
+    with _sse_lock:
+        subscribers = list(_sse_subscribers)
+        loop = _app_loop
+    if loop is None or loop.is_closed():
+        return
+    for q in subscribers:
+        loop.call_soon_threadsafe(q.put_nowait, msg)
+
+
+def _schedule_next_check(run_at_utc_iso: str | None) -> None:
+    if not _scheduler.running or not run_at_utc_iso:
+        return
+    run_dt = datetime.fromisoformat(run_at_utc_iso.replace("Z", "+00:00"))
+    if run_dt.tzinfo is None:
+        run_dt = run_dt.replace(tzinfo=timezone.utc)
+    _scheduler.add_job(
+        _scheduled_check_job,
+        trigger=DateTrigger(run_date=run_dt),
+        id="stac_adaptive_check",
+        replace_existing=True,
+    )
+
+
+def _run_update_and_reschedule(force_reprocess: bool = False, trigger: str = "scheduled") -> dict[str, Any]:
+    res = check_and_update(
+        force_reprocess=force_reprocess,
+        trigger=trigger,
+        on_scene_published=broadcast_scene_event,
+    )
+    next_utc = res.get("update_status", {}).get("next_scheduled_check_utc")
+    _schedule_next_check(next_utc)
+    return res
+
+
+def _scheduled_check_job() -> None:
+    try:
+        _run_update_and_reschedule(force_reprocess=False, trigger="scheduled")
+    except Exception:
+        pass
 
 
 def _startup_check() -> None:
     try:
-        check_and_update(force_reprocess=False)
+        _run_update_and_reschedule(force_reprocess=False, trigger="startup")
     except Exception:
         pass
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # Check STAC once at app startup (non-blocking if scene already cached, or runs in background)
-    threading.Thread(target=_startup_check, daemon=True).start()
+    global _app_loop
+    _app_loop = asyncio.get_running_loop()
+
     if not _scheduler.running:
-        _scheduler.add_job(
-            check_and_update,
-            trigger="interval",
-            hours=12,
-            id="stac_12h_check",
-            replace_existing=True,
-        )
         _scheduler.start()
+        # Ensure a fallback scheduled check exists immediately even before startup check finishes
+        init_status = get_update_status()
+        _schedule_next_check(init_status.get("next_scheduled_check_utc"))
+
+    # Check Planetary Computer STAC once at startup
+    threading.Thread(target=_startup_check, daemon=True).start()
     try:
         yield
     finally:
         if _scheduler.running:
             _scheduler.shutdown(wait=False)
+        _app_loop = None
 
 
 app = FastAPI(
     title="HeatEquity Pune Satellite LST API",
     description="Self-updating, source-verified USGS Landsat 8/9 Land Surface Temperature API for Pune.",
-    version="2.0.0",
+    version="2.1.0",
     lifespan=lifespan,
 )
 
@@ -79,7 +133,7 @@ app.add_middleware(
 )
 
 
-def _read_json(path: Path) -> dict[str, Any]:
+def _read_json(path: Path) -> Any:
     if not path.exists():
         raise HTTPException(status_code=404, detail=f"Missing resource: {path.name}")
     return json.loads(path.read_text(encoding="utf-8"))
@@ -143,11 +197,44 @@ def _sample_tif(tif_path: Path, lon: float, lat: float, band: int = 1) -> float 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
     latest = get_latest_pointer()
+    status = get_update_status()
     return {
         "status": "ok",
         "latest_scene_id": latest.get("scene_id") if latest else None,
         "scheduler_running": bool(_scheduler.running),
+        "default_interval_hours": STAC_CHECK_INTERVAL_HOURS,
+        "expected_pass_interval_hours": EXPECTED_PASS_CHECK_INTERVAL_HOURS,
+        "next_scheduled_check_ist": status.get("next_scheduled_check_ist"),
     }
+
+
+@app.get("/api/events")
+async def sse_events(request: Request):
+    """Server-Sent Events stream pushing {scene_id, acquired_ist} when a new scene publishes."""
+    queue: asyncio.Queue[str] = asyncio.Queue()
+    with _sse_lock:
+        _sse_subscribers.add(queue)
+
+    async def event_stream():
+        try:
+            yield ": connected\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    msg = await asyncio.wait_for(queue.get(), timeout=25.0)
+                    yield msg
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            with _sse_lock:
+                _sse_subscribers.discard(queue)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
+    )
 
 
 @app.get("/api/latest")
@@ -196,6 +283,13 @@ def list_scenes() -> dict[str, Any]:
         "update_status": get_update_status(),
         "scenes": scenes,
     }
+
+
+@app.get("/api/update-log")
+def get_update_log() -> dict[str, Any]:
+    if not UPDATE_LOG_PATH.exists():
+        return {"entries": []}
+    return {"entries": json.loads(UPDATE_LOG_PATH.read_text(encoding="utf-8"))}
 
 
 @app.get("/api/scenes/{scene_id}")
@@ -276,4 +370,4 @@ def inspect_pixel(
 
 @app.post("/api/check-update")
 def trigger_check_update(force: bool = Query(False)) -> dict[str, Any]:
-    return check_and_update(force_reprocess=force)
+    return _run_update_and_reschedule(force_reprocess=force, trigger="manual")
