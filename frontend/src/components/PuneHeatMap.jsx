@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import L from "leaflet";
+import { apiUrl } from "../utils/api.js";
 import { sampleInspectGrid } from "../utils/gridInspector.js";
 
 const BASEMAPS = {
@@ -104,7 +105,7 @@ export default function PuneHeatMap({
       map.removeLayer(imageLayerRef.current);
     }
     const bounds = overlayManifest.bounds_leaflet;
-    const overlay = L.imageOverlay(layerConfig.url, bounds, {
+    const overlay = L.imageOverlay(apiUrl(layerConfig.url), bounds, {
       opacity,
       interactive: false,
     }).addTo(map);
@@ -199,7 +200,7 @@ export default function PuneHeatMap({
       if (!sceneId) return;
       try {
         const r = await fetch(
-          `/api/inspect?scene_id=${encodeURIComponent(sceneId)}&lat=${e.latlng.lat}&lon=${e.latlng.lng}`
+          apiUrl(`/api/inspect?scene_id=${encodeURIComponent(sceneId)}&lat=${e.latlng.lat}&lon=${e.latlng.lng}`)
         );
         if (!r.ok) return;
         const exact = await r.json();

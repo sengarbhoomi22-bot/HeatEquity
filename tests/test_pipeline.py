@@ -14,7 +14,8 @@ from fastapi.testclient import TestClient
 
 from datetime import datetime, timedelta, timezone
 
-from backend.app import app
+from backend import app as backend_module
+from backend.app import app, get_allowed_origins
 from pipeline.config import (
     EXPECTED_PASS_CHECK_INTERVAL_HOURS,
     EXPECTED_PASS_OFFSET_DAYS,
@@ -142,3 +143,24 @@ def test_update_log_exists_and_bounded():
         entries = json.loads(UPDATE_LOG_PATH.read_text(encoding="utf-8"))
         assert isinstance(entries, list)
         assert len(entries) <= 100
+
+
+def test_cors_allowed_origins_env(monkeypatch):
+    monkeypatch.setenv("ALLOWED_ORIGINS", "https://heatequity.vercel.app/, https://preview.example.com")
+    origins = get_allowed_origins()
+    assert "http://localhost:5173" in origins
+    assert "http://localhost:5174" in origins
+    assert "https://heatequity.vercel.app" in origins
+    assert "https://preview.example.com" in origins
+
+
+def test_health_processing_first_scene_state(monkeypatch):
+    monkeypatch.setattr(backend_module, "get_latest_pointer", lambda: None)
+    monkeypatch.setattr(backend_module, "_processing_first_scene", True)
+    res = backend_module.health()
+    assert res["status"] == "processing first scene"
+    assert res["processing_first_scene"] is True
+
+    with pytest.raises(Exception) as exc_info:
+        backend_module.get_latest()
+    assert "processing first scene" in str(exc_info.value)

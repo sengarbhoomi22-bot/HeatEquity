@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -44,6 +45,18 @@ _scheduler = BackgroundScheduler(timezone="UTC")
 _sse_subscribers: set[asyncio.Queue[str]] = set()
 _sse_lock = threading.Lock()
 _app_loop: asyncio.AbstractEventLoop | None = None
+_processing_first_scene: bool = False
+
+
+def get_allowed_origins() -> list[str]:
+    """Build CORS origin list from ALLOWED_ORIGINS env var plus local Vite ports."""
+    origins: list[str] = ["http://localhost:5173", "http://localhost:5174"]
+    raw_env = os.environ.get("ALLOWED_ORIGINS", "")
+    for item in raw_env.split(","):
+        cleaned = item.strip().rstrip("/")
+        if cleaned and cleaned not in origins:
+            origins.append(cleaned)
+    return origins
 
 
 def broadcast_scene_event(payload: dict[str, Any]) -> None:
@@ -91,16 +104,22 @@ def _scheduled_check_job() -> None:
 
 
 def _startup_check() -> None:
+    global _processing_first_scene
     try:
         _run_update_and_reschedule(force_reprocess=False, trigger="startup")
     except Exception:
         pass
+    finally:
+        _processing_first_scene = False
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global _app_loop
+    global _app_loop, _processing_first_scene
     _app_loop = asyncio.get_running_loop()
+
+    if not LATEST_POINTER_PATH.exists():
+        _processing_first_scene = True
 
     if not _scheduler.running:
         _scheduler.start()
@@ -108,7 +127,7 @@ async def lifespan(_app: FastAPI):
         init_status = get_update_status()
         _schedule_next_check(init_status.get("next_scheduled_check_utc"))
 
-    # Check Planetary Computer STAC once at startup
+    # Check Planetary Computer STAC once at startup (processes newest scene if latest.json missing)
     threading.Thread(target=_startup_check, daemon=True).start()
     try:
         yield
@@ -116,19 +135,20 @@ async def lifespan(_app: FastAPI):
         if _scheduler.running:
             _scheduler.shutdown(wait=False)
         _app_loop = None
+        _processing_first_scene = False
 
 
 app = FastAPI(
     title="HeatEquity Pune Satellite LST API",
     description="Self-updating, source-verified USGS Landsat 8/9 Land Surface Temperature API for Pune.",
-    version="2.1.0",
+    version="2.2.0",
     lifespan=lifespan,
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["GET", "POST"],
+    allow_origins=get_allowed_origins(),
+    allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -198,8 +218,10 @@ def _sample_tif(tif_path: Path, lon: float, lat: float, band: int = 1) -> float 
 def health() -> dict[str, Any]:
     latest = get_latest_pointer()
     status = get_update_status()
+    is_processing = _processing_first_scene and latest is None
     return {
-        "status": "ok",
+        "status": "processing first scene" if is_processing else "ok",
+        "processing_first_scene": is_processing,
         "latest_scene_id": latest.get("scene_id") if latest else None,
         "scheduler_running": bool(_scheduler.running),
         "default_interval_hours": STAC_CHECK_INTERVAL_HOURS,
@@ -241,10 +263,12 @@ async def sse_events(request: Request):
 def get_latest() -> dict[str, Any]:
     latest = get_latest_pointer()
     if not latest:
-        raise HTTPException(
-            status_code=503,
-            detail="No verified Landsat scene has been published yet. Run POST /api/check-update.",
+        detail = (
+            "processing first scene"
+            if _processing_first_scene
+            else "No verified Landsat scene has been published yet. Run POST /api/check-update."
         )
+        raise HTTPException(status_code=503, detail=detail)
     bundle = _build_scene_bundle(latest["scene_id"])
     bundle["update_status"] = get_update_status()
     return bundle
@@ -371,3 +395,13 @@ def inspect_pixel(
 @app.post("/api/check-update")
 def trigger_check_update(force: bool = Query(False)) -> dict[str, Any]:
     return _run_update_and_reschedule(force_reprocess=force, trigger="manual")
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(
+        "backend.app:app",
+        host="0.0.0.0",
+        port=int(os.environ.get("PORT", 8000)),
+    )

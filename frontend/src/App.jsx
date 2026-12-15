@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PuneHeatMap from "./components/PuneHeatMap.jsx";
 import { LstHistogramChart } from "./components/Charts.jsx";
+import { apiUrl } from "./utils/api.js";
 
 const FALLBACK_POLL_MS = 15 * 60 * 1000; // 15-minute light fallback
 
@@ -21,6 +22,7 @@ export default function App() {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [newSceneBanner, setNewSceneBanner] = useState(null);
   const [checkNotice, setCheckNotice] = useState(null);
+  const [processingFirstScene, setProcessingFirstScene] = useState(false);
   const [error, setError] = useState(null);
 
   const selectedSceneRef = useRef(selectedSceneId);
@@ -31,8 +33,8 @@ export default function App() {
   const loadSceneBundle = useCallback(async (sceneId) => {
     setError(null);
     const [sceneRes, wardsRes] = await Promise.all([
-      fetch(`/api/scenes/${encodeURIComponent(sceneId)}`),
-      fetch(`/api/scenes/${encodeURIComponent(sceneId)}/wards`),
+      fetch(apiUrl(`/api/scenes/${encodeURIComponent(sceneId)}`)),
+      fetch(apiUrl(`/api/scenes/${encodeURIComponent(sceneId)}/wards`)),
     ]);
     if (!sceneRes.ok) {
       const msg = await sceneRes.text();
@@ -48,7 +50,7 @@ export default function App() {
 
     const gridUrl = sceneData?.overlay_manifest?.inspect_grid?.url;
     if (gridUrl) {
-      const gridResp = await fetch(gridUrl);
+      const gridResp = await fetch(apiUrl(gridUrl));
       if (gridResp.ok) {
         const buf = await gridResp.arrayBuffer();
         setGridState({
@@ -60,7 +62,7 @@ export default function App() {
   }, []);
 
   const refreshScenesIndex = useCallback(async () => {
-    const r = await fetch("/api/scenes");
+    const r = await fetch(apiUrl("/api/scenes"));
     if (!r.ok) throw new Error("Failed to fetch /api/scenes");
     const data = await r.json();
     setScenesList(data.scenes || []);
@@ -71,9 +73,65 @@ export default function App() {
     return data;
   }, []);
 
+  const loadInitialData = useCallback(async () => {
+    const healthRes = await fetch(apiUrl("/api/health"));
+    if (!healthRes.ok) {
+      throw new Error(`Backend health check failed (${healthRes.status})`);
+    }
+    const healthData = await healthRes.json();
+    if (healthData.status === "processing first scene") {
+      setProcessingFirstScene(true);
+      return false;
+    }
+
+    const [boundaryRes, latestRes, scenesData] = await Promise.all([
+      fetch(apiUrl("/api/boundary")),
+      fetch(apiUrl("/api/latest")),
+      refreshScenesIndex(),
+    ]);
+
+    if (latestRes.status === 503) {
+      const errBody = await latestRes.json().catch(() => ({}));
+      if (errBody?.detail === "processing first scene") {
+        setProcessingFirstScene(true);
+        return false;
+      }
+      throw new Error(errBody?.detail || "No verified Landsat scene published yet.");
+    }
+    if (!boundaryRes.ok) throw new Error("Failed to load Pune boundary");
+    if (!latestRes.ok) {
+      const detail = await latestRes.text();
+      throw new Error(`Backend /api/latest unavailable (${latestRes.status}): ${detail}`);
+    }
+
+    const boundaryData = await boundaryRes.json();
+    const latestData = await latestRes.json();
+
+    setProcessingFirstScene(false);
+    setBoundaryGeoJson(boundaryData);
+    setUpdateStatus(latestData.update_status || scenesData.update_status || null);
+    setLatestSceneId(latestData.scene_id);
+    setSelectedSceneId(latestData.scene_id);
+    setBundle(latestData);
+
+    const [wardsRes, gridRes] = await Promise.all([
+      fetch(apiUrl(latestData.urls.wards_geojson)),
+      fetch(apiUrl(latestData.urls.inspect_grid)),
+    ]);
+    if (wardsRes.ok) setWardsGeoJson(await wardsRes.json());
+    if (gridRes.ok && latestData.overlay_manifest?.inspect_grid) {
+      const buf = await gridRes.arrayBuffer();
+      setGridState({
+        meta: latestData.overlay_manifest.inspect_grid,
+        buffer: new Float32Array(buf),
+      });
+    }
+    return true;
+  }, [refreshScenesIndex]);
+
   const syncLatestFallback = useCallback(async () => {
     try {
-      const r = await fetch("/api/latest");
+      const r = await fetch(apiUrl("/api/latest"));
       if (!r.ok) return;
       const latestData = await r.json();
       if (latestData.update_status) {
@@ -96,61 +154,46 @@ export default function App() {
     }
   }, [loadSceneBundle, refreshScenesIndex]);
 
-  // Initial load: boundary + latest scene + scenes list
+  // Initial load with friendly auto-retry while backend processes first scene
   useEffect(() => {
     let cancelled = false;
-    (async () => {
+    let retryTimer = null;
+
+    const attemptLoad = async () => {
       try {
-        const [boundaryRes, latestRes, scenesData] = await Promise.all([
-          fetch("/api/boundary"),
-          fetch("/api/latest"),
-          refreshScenesIndex(),
-        ]);
-        if (!boundaryRes.ok) throw new Error("Failed to load Pune boundary");
-        if (!latestRes.ok) {
-          const detail = await latestRes.text();
-          throw new Error(`Backend /api/latest unavailable (${latestRes.status}): ${detail}`);
-        }
-        const boundaryData = await boundaryRes.json();
-        const latestData = await latestRes.json();
-        if (cancelled) return;
-
-        setBoundaryGeoJson(boundaryData);
-        setUpdateStatus(latestData.update_status || scenesData.update_status || null);
-        setLatestSceneId(latestData.scene_id);
-        setSelectedSceneId(latestData.scene_id);
-        setBundle(latestData);
-
-        const [wardsRes, gridRes] = await Promise.all([
-          fetch(latestData.urls.wards_geojson),
-          fetch(latestData.urls.inspect_grid),
-        ]);
-        if (wardsRes.ok) setWardsGeoJson(await wardsRes.json());
-        if (gridRes.ok && latestData.overlay_manifest?.inspect_grid) {
-          const buf = await gridRes.arrayBuffer();
-          setGridState({
-            meta: latestData.overlay_manifest.inspect_grid,
-            buffer: new Float32Array(buf),
-          });
+        const ready = await loadInitialData();
+        if (!cancelled && !ready) {
+          retryTimer = setTimeout(attemptLoad, 5000);
         }
       } catch (err) {
-        if (!cancelled) setError(err.message);
+        if (!cancelled) {
+          setProcessingFirstScene(false);
+          setError(err.message);
+        }
       }
-    })();
+    };
+
+    attemptLoad();
     return () => {
       cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
     };
-  }, [refreshScenesIndex]);
+  }, [loadInitialData]);
 
   // Real-time Server-Sent Events subscription (/api/events)
   useEffect(() => {
-    const es = new EventSource("/api/events");
+    const es = new EventSource(apiUrl("/api/events"));
     es.onmessage = async (event) => {
       try {
         const payload = JSON.parse(event.data);
         if (!payload?.scene_id) return;
+        setProcessingFirstScene(false);
         setLatestSceneId(payload.scene_id);
         setSelectedSceneId(payload.scene_id);
+        if (!boundaryGeoJson) {
+          const bRes = await fetch(apiUrl("/api/boundary"));
+          if (bRes.ok) setBoundaryGeoJson(await bRes.json());
+        }
         await refreshScenesIndex();
         await loadSceneBundle(payload.scene_id);
         setCheckNotice(null);
@@ -164,7 +207,7 @@ export default function App() {
     return () => {
       es.close();
     };
-  }, [loadSceneBundle, refreshScenesIndex]);
+  }, [boundaryGeoJson, loadSceneBundle, refreshScenesIndex]);
 
   // Light fallback: re-fetch /api/latest every 15 minutes and on browser tab focus
   useEffect(() => {
@@ -198,7 +241,7 @@ export default function App() {
     setCheckingUpdate(true);
     setCheckNotice(null);
     try {
-      const r = await fetch("/api/check-update", { method: "POST" });
+      const r = await fetch(apiUrl("/api/check-update"), { method: "POST" });
       const res = await r.json();
       if (res.update_status) {
         setUpdateStatus(res.update_status);
@@ -243,7 +286,22 @@ export default function App() {
         <h2 style={{ marginTop: 0, color: "#b91c1c" }}>HeatEquity Real-Data Error</h2>
         <p style={{ color: "#0f172a" }}>{error}</p>
         <p style={{ fontSize: 13, color: "#475569" }}>
-          Ensure the FastAPI backend is running on port 8000 and has a verified Landsat scene.
+          Ensure the FastAPI backend is running and reachable at{" "}
+          <code>{apiUrl("/api/health") || "http://127.0.0.1:8000/api/health"}</code>.
+        </p>
+      </div>
+    );
+  }
+
+  if (processingFirstScene) {
+    return (
+      <div style={{ padding: 36, maxWidth: 620, margin: "48px auto", background: "#fff", border: "1px solid #bae6fd", borderRadius: 10, textAlign: "center" }}>
+        <h2 style={{ marginTop: 0, color: "#0369a1" }}>Preparing Pune Satellite Heat Map</h2>
+        <p style={{ color: "#0f172a", lineHeight: 1.5 }}>
+          The backend is currently acquiring, cloud-masking, and independently verifying the newest USGS Landsat 8/9 scene for Pune.
+        </p>
+        <p style={{ fontSize: 13, color: "#475569", marginBottom: 0 }}>
+          First-boot processing takes ~1–3 minutes. This page will load automatically as soon as verification completes.
         </p>
       </div>
     );
@@ -456,7 +514,7 @@ export default function App() {
                         <td><strong>Verification Report</strong></td>
                         <td>
                           <a
-                            href={bundle.urls.verification_report}
+                            href={apiUrl(bundle.urls.verification_report)}
                             target="_blank"
                             rel="noreferrer"
                             style={{ color: "var(--accent)", fontWeight: 600 }}
